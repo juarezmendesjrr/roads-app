@@ -19,7 +19,7 @@ let roads = store.get('last', []), saved = store.get('saved', []);
 let tab = store.get('tab', 'equilibrio'), open = null, me = null, dot = null;
 if (tab === 'salvas') tab = 'equilibrio';
 const latlng = r => r.pts.map(p => [p[0], p[1]]);
-const idOf = r => r.name + '|' + r.pts[0].slice(0, 2).map(x => x.toFixed(3)) + '|' + Math.round(r.len / 1000);
+const idOf = r => (r.name || '') + '|' + r.pts[r.loop ? r.pts.length >> 1 : 0].slice(0, 2).map(x => x.toFixed(3)) + '|' + Math.round(r.len / 1000);
 
 // ---------- dados ----------
 async function overpass(q) {
@@ -52,7 +52,7 @@ async function loadTile(x, y) {
     const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
     const d = g.getImageData(0, 0, 256, 256).data, h = new Int16Array(65536);
     for (let i = 0; i < 65536; i++) h[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
-    if (tiles.size > 80) tiles.delete(tiles.keys().next().value);
+    if (tiles.size > 160) tiles.delete(tiles.keys().next().value);
     tiles.set(k, h);
   } catch { /* sem relevo a estrada continua valendo, só sem esses pontos */ }
 }
@@ -69,20 +69,39 @@ async function relief(list) {
   list.forEach(r => Core.addRelief(r, elevAt));
 }
 
-async function search(s, w, n, e) {
-  $('go').disabled = $('me').disabled = true;
-  say('Procurando estradas…');
+const busy = on => document.querySelectorAll('.actions button:not([data-a]), #from').forEach(b => b.disabled = on);
+async function fetchArea(s, w, n, e, kinds) {
   const box = [s, w, n, e].map(x => x.toFixed(4)).join(',');
-  try {
-    const j = await overpass(`[out:json][timeout:60][bbox:${box}];
-way["highway"~"^(primary|secondary|tertiary|unclassified)$"]["surface"!~"unpaved|gravel|dirt|ground|earth|sand|mud|grass|compacted|cobblestone|sett|paving_stones"]["access"!~"private|no"];out tags geom qt;
+  return (await overpass(`[out:json][timeout:60][bbox:${box}];
+way["highway"~"^(${kinds})$"]["surface"!~"unpaved|gravel|dirt|ground|earth|sand|mud|grass|compacted|cobblestone|sett|paving_stones"]["access"!~"private|no"];out tags geom qt;
 node["tourism"="viewpoint"];out;
 node["place"~"^(city|town|village|hamlet)$"];out;
 way["highway"~"^(residential|living_street)$"];out ids center qt;
-(way["waterway"="river"];way["natural"="coastline"];);out tags geom qt;`);
-    say('Avaliando curvas e relevo…');
-    await new Promise(r => setTimeout(r, 30));
-    const found = Core.buildRoads(j.elements);
+(way["waterway"="river"];way["natural"="coastline"];);out tags geom qt;`)).elements;
+}
+const ROADS = 'primary|secondary|tertiary|unclassified';
+const around = (p, r) => { const dy = r / 111.2, dx = dy / Math.cos(p[0] * Math.PI / 180); return [p[0] - dy, p[1] - dx, p[0] + dy, p[1] + dx]; };
+const search = box => run('Procurando estradas…', 'Nenhuma estrada com curvas suficientes aqui. Leve o mapa até uma zona de serra e toque em Buscar no mapa.', async () => {
+  const elements = await fetchArea(...box, ROADS);
+  say('Avaliando curvas e relevo…');
+  await new Promise(r => setTimeout(r, 30));
+  return Core.buildRoads(elements);
+});
+const circle = (start, hours) => run('Procurando estradas para a rota…', 'Não achei uma rota circular com curvas saindo daí. Tente mais tempo ou saia de mais perto da serra.', async () => {
+  const elements = await fetchArea(...around(start, [0, 15, 24, 30][hours]), 'trunk|' + ROADS);
+  say('Montando rotas circulares. Pode levar alguns segundos…');
+  await new Promise(r => setTimeout(r, 30));
+  const taken = new Set();   // cada circuito leva o nome da estrada que o distingue dos outros
+  return Loop.plan(elements, start, hours * 60).map((r, i) => {
+    const main = r.refs.find(x => !taken.has(x));
+    taken.add(main);
+    return { ...r, name: main ? `Circuito ${main}` : `Circuito ${i + 1}`, asked: hours };
+  });
+});
+async function run(first, nothing, work) {
+  busy(true); say(first);
+  try {
+    const found = await work();
     await relief(found);
     roads = found; open = null;
     // guarda só as melhores de cada perfil, para abrir sem internet
@@ -91,9 +110,9 @@ way["highway"~"^(residential|living_street)$"];out ids center qt;
     if (tab === 'salvas') setTab('equilibrio'); else render();
     $('panel').scrollTop = 0;
     if (roads.length) fit(ranked(tab));
-    else say('Nenhuma estrada com curvas suficientes aqui. Leve o mapa até uma zona de serra e toque em Buscar no mapa.');
+    else say(nothing);
   } catch (err) { say(err.message); }
-  $('go').disabled = $('me').disabled = false;
+  busy(false);
 }
 
 // ---------- lista ----------
@@ -109,16 +128,18 @@ function render() {
   const list = tab === 'salvas' ? saved : ranked(tab), profile = tab === 'salvas' ? 'equilibrio' : tab;
   layers.clearLayers(); $('list').innerHTML = '';
   if (tab === 'salvas') say(list.length ? 'Suas estradas salvas neste aparelho.' : 'Toque em Salvar numa estrada para guardá-la aqui.');
+  else if (list[0]?.loop) say(`${list.length > 1 ? list.length + ' rotas' : 'Uma rota'} para cerca de ${list[0].asked} h, saindo e voltando ao mesmo ponto. O tempo é estimado, sem trânsito.`);
   else if (list.length) say(`As ${list.length} melhores desta busca. Nota de 0 a 100.`);
   else say('Nenhuma estrada carregada. Busque perto de você ou leve o mapa até uma zona de serra.');
+  let chosen = null;
   list.forEach(r => {
     const on = open === r, li = document.createElement('li'); li.className = 'road';
-    const line = L.polyline(latlng(r), on ? { color: '#c2185b', weight: 7 } : { color: '#d9480f', weight: 4, opacity: open ? .45 : .85 }).addTo(layers);
-    if (on) line.bringToFront();
+    const line = L.polyline(latlng(r), on ? { color: '#c2185b', weight: 7 } : { color: '#d9480f', weight: 4, opacity: !open ? .85 : r.loop ? .2 : .45 }).addTo(layers);
+    if (on) chosen = line;
     line.on('click', () => pick(r));
-    const facts = [`${km(r.len)} km`, r.profile && `${r.up + r.down} m de desnível`, r.water >= .2 && 'junto à água',
+    const facts = [r.loop && duration(r.minutes), `${km(r.len)} km`, r.profile && `${r.up + r.down} m de desnível`, r.water >= .2 && 'junto à água',
       r.views && `${r.views} mirante${r.views > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
-    const where = r.from && r.to && r.from !== r.to ? `${r.from} a ${r.to}` : r.from || r.to ? `Perto de ${r.from || r.to}` : '';
+    const where = r.loop ? 'Por ' + (r.refs.join(', ') || 'estradas locais') : r.from && r.to && r.from !== r.to ? `${r.from} a ${r.to}` : r.from || r.to ? `Perto de ${r.from || r.to}` : '';
     li.innerHTML = `<button class="head" aria-expanded="${on}"><span class="name">${esc(r.name || 'Estrada sem nome')}</span>
       <span class="score" aria-label="nota">${Core.score(r, profile)}</span><span class="where">${esc(where)}</span><span class="facts">${facts}</span></button>`;
     li.firstChild.onclick = () => pick(r);
@@ -126,6 +147,7 @@ function render() {
     $('list').append(li);
     if (on) li.scrollIntoView({ block: 'nearest' });
   });
+  chosen?.bringToFront();
 }
 function pick(r) {
   open = open === r ? null : r;
@@ -135,13 +157,16 @@ function pick(r) {
 function details(r) {
   const d = document.createElement('div'); d.className = 'more';
   const notes = [`${Math.round(r.ratio * 100)} de sinuosidade`];
-  if (r.oneway) notes.push('tem trecho de mão única');
-  if (r.narrow > .5) notes.push('estrada local, pode ser estreita');
+  if (r.loop) notes.push(`sentido ${r.clockwise ? 'horário' : 'anti-horário'}`);
+  else if (r.oneway) notes.push('tem trecho de mão única');
+  if (r.narrow > .5) notes.push(r.loop ? 'boa parte em estradas locais, que podem ser estreitas' : 'estrada local, pode ser estreita');
+  if (r.repeated > .05) notes.push(r.repeated > .45 ? 'ida e volta pela mesma estrada' : `${Math.round(r.repeated * 100)}% do caminho se repete`);
   if (r.known < .5) notes.push('piso não confirmado no mapa');
   if (r.urban > .1) notes.push(`${Math.round(r.urban * 100)}% em povoação`);
   const isSaved = saved.some(x => idOf(x) === idOf(r));
   d.innerHTML = `${chart(r)}<p>${notes.join(' · ')}</p><div class="actions">
-    <a class="btn primary" target="_blank" rel="noopener" href="${mapsUrl(r)}">Ir até lá com o Google Maps</a>
+    ${mapsUrls(r).map((u, i, all) => `<a class="btn primary" target="_blank" rel="noopener" href="${u}">${!r.loop ? 'Ir até lá com o Google Maps'
+      : all.length > 1 ? `Google Maps, parte ${i + 1} de ${all.length}` : 'Dirigir com o Google Maps'}</a>`).join('')}
     <button data-a="save">${isSaved ? 'Remover' : 'Salvar'}</button><button data-a="gpx">Exportar GPX</button></div>`;
   d.querySelector('[data-a=save]').onclick = () => {
     const next = isSaved ? saved.filter(x => idOf(x) !== idOf(r)) : [r, ...saved];
@@ -162,13 +187,21 @@ function chart(r) {
     <polygon points="0,64 ${pts} 300,64" fill="#f4b94233"/><polyline points="${pts}" fill="none" stroke="#f4b942" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
     <p>Altitude de ${lo} a ${hi} m</p>`;
 }
-// Sem origem, o Maps parte de onde a pessoa está. No celular aceita no máximo 3 paradas.
-function mapsUrl(r) {
+const duration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`;
+// Sem origem, o Maps parte de onde a pessoa está. O app aceita 9 paradas; o Maps no navegador do celular, só 3.
+const coord = p => p.slice(0, 2).map(x => x.toFixed(6)).join(',');
+const mapsLink = (stops, end) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + coord(end) +
+  (stops.length ? '&waypoints=' + encodeURIComponent(stops.map(coord).join('|')) : '');
+function mapsUrls(r) {
+  if (r.loop) {
+    const all = [...r.nav.stops, r.nav.end], out = [];
+    for (let i = 0; i < all.length; i += 10) { const part = all.slice(i, i + 10); out.push(mapsLink(part.slice(0, -1), part[part.length - 1])); }
+    return out;
+  }
   let p = r.pts;
   if (me && !r.oneway && Core.dist(me, p[p.length - 1]) < Core.dist(me, p[0])) p = p.slice().reverse();
-  const line = Core.resample(p, 100), at = f => line[Math.round(f * (line.length - 1))].slice(0, 2).map(x => x.toFixed(6)).join(',');
-  return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + at(1) +
-    '&waypoints=' + encodeURIComponent([at(0), at(1 / 3), at(2 / 3)].join('|'));
+  const line = Core.resample(p, 100), at = f => line[Math.round(f * (line.length - 1))];
+  return [mapsLink([at(0), at(1 / 3), at(2 / 3)], at(1))];
 }
 async function gpx(r) {
   const name = r.name || 'Estrada', file = name.replace(/[^\p{L}\p{N}]+/gu, '-') + '.gpx';
@@ -191,22 +224,25 @@ const geoError = e => say(!isSecureContext ? 'O navegador só libera o GPS em p�
   : e?.code === 1 ? 'O acesso à localização está bloqueado. Libere nos ajustes do navegador ou use Buscar no mapa.'
   : 'Não consegui achar sua posição. Tente de novo ou use Buscar no mapa.');
 
-$('me').onclick = () => {
+function locate(then) {
   if (!isSecureContext || !navigator.geolocation) return geoError();
-  say('Procurando sua posição…'); $('me').disabled = true;
+  say('Procurando sua posição…'); busy(true);
   navigator.geolocation.getCurrentPosition(p => {
-    showMe(p);
-    const dy = 15 / 111.2, dx = dy / Math.cos(me[0] * Math.PI / 180);
-    search(me[0] - dy, me[1] - dx, me[0] + dy, me[1] + dx);
-  }, e => { $('me').disabled = false; geoError(e); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
-};
+    busy(false); showMe(p); then(me);
+  }, e => { busy(false); geoError(e); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+}
+$('me').onclick = () => locate(p => search(around(p, 15)));
+document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => {
+  const go = p => circle(p, +b.dataset.h), c = map.getCenter();
+  $('from').value === 'map' ? go([c.lat, c.lng]) : locate(go);
+});
 $('go').onclick = () => {
   const b = map.getBounds(), c = b.getCenter();
   if (Core.dist([b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]) > 75000) return say('O mapa mostra uma área grande demais. Aproxime um pouco e busque de novo.');
   // pelo menos 20 km de lado, para não cortar as estradas na borda da tela
   const dy = Math.max(10 / 111.2, (b.getNorth() - b.getSouth()) / 2);
   const dx = Math.max(10 / 111.2 / Math.cos(c.lat * Math.PI / 180), (b.getEast() - b.getWest()) / 2);
-  search(c.lat - dy, c.lng - dx, c.lat + dy, c.lng + dx);
+  search([c.lat - dy, c.lng - dx, c.lat + dy, c.lng + dx]);
 };
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => setTab(b.dataset.p));
 

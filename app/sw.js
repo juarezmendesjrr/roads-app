@@ -1,6 +1,6 @@
 // Rede primeiro (para receber versões novas), cópia guardada quando não há sinal.
-const CACHE = 'curvas-1';
-const SHELL = ['./', 'style.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon-180.png',
+const CACHE = 'curvas-2';
+const SHELL = ['./', 'style.css', 'core.js', 'loop.js', 'app.js', 'manifest.webmanifest', 'icon-180.png',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));

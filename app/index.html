@@ -23,6 +23,11 @@
     <button id="me" class="primary">Perto de mim</button>
     <button id="go">Buscar no mapa</button>
   </div>
+  <fieldset class="loop">
+    <legend>Rota circular</legend>
+    <label>Saindo <select id="from"><option value="me">de onde estou</option><option value="map">do centro do mapa</option></select></label>
+    <div class="actions"><button data-h="1">1 hora</button><button data-h="2">2 horas</button><button data-h="3">3 horas</button></div>
+  </fieldset>
   <div class="tabs" role="group" aria-label="O que você procura">
     <button data-p="curvas">Curvas</button>
     <button data-p="equilibrio">Equilíbrio</button>
@@ -34,6 +39,7 @@
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="core.js"></script>
+<script src="loop.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

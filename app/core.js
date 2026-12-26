@@ -126,30 +126,48 @@ const Core = (() => {
     return out;
   }
 
+  // Povoação: pelo menos 4 ruas residenciais a menos de 250 m
+  function urbanIndex(elements) {
+    const near = grid(elements.filter(e => e.center).map(e => [e.center.lat, e.center.lon]), 250), memo = new Map();
+    return p => {
+      if (!memo.has(p)) memo.set(p, near(p).length >= 4);
+      return memo.get(p);
+    };
+  }
+
+  // Mirantes a menos de 600 m e parte do percurso a menos de 350 m de rio ou mar
+  function sceneryIndex(elements) {
+    const views = [], water = [];
+    for (const e of elements) {
+      const t = e.tags || {};
+      if (t.tourism === 'viewpoint') views.push([e.lat, e.lon]);
+      else if ((t.waterway || t.natural === 'coastline') && e.geometry?.length > 1)
+        for (const p of resample(e.geometry.map(g => [g.lat, g.lon]), 150)) water.push(p);
+    }
+    const viewsNear = grid(views, 600), waterNear = grid(water, 350);
+    return pts => {
+      const seen = new Set(), steps = resample(pts, 200);
+      let wet = 0;
+      for (const p of steps) { viewsNear(p).forEach(v => seen.add(v)); if (waterNear(p).length) wet++; }
+      return { views: seen.size, water: wet / steps.length };
+    };
+  }
+  const scenery = (pts, elements) => sceneryIndex(elements)(pts);
+
   // Todas as estradas interessantes de uma resposta da Overpass
-  function buildRoads(elements) {
-    const groups = {}, streets = [], views = [], places = [], water = [];
+  function buildRoads(elements, urbanAt = urbanIndex(elements)) {
+    const groups = {}, places = [], sceneryOf = sceneryIndex(elements);
     for (const e of elements) {
       const t = e.tags || {};
       if (e.type === 'node') {
-        if (t.tourism === 'viewpoint') views.push([e.lat, e.lon]);
-        else if (t.place && t.name) places.push([e.lat, e.lon, t.name]);
-      } else if (t.waterway || t.natural === 'coastline') {
-        if (e.geometry?.length > 1) for (const p of resample(e.geometry.map(g => [g.lat, g.lon]), 150)) water.push(p);
-      } else if (e.center) streets.push([e.center.lat, e.center.lon]);
-      else if (e.geometry && t.junction !== 'roundabout' && e.geometry.length > 1) {
+        if (t.place && t.name) places.push([e.lat, e.lon, t.name]);
+      } else if (e.geometry && t.highway && t.junction !== 'roundabout' && t.highway !== 'trunk' && e.geometry.length > 1) {
         const ref = (t.ref || '').split(';')[0].trim(), name = ref || t.name || '';
         const ow = t.oneway === 'yes' ? 1 : t.oneway === '-1' ? -1 : 0;
         const g = groups[name] ??= { name, isRef: !!ref, ways: [] };
         g.ways.push(e.geometry.map(p => [p.lat, p.lon, ow, t.highway === 'unclassified', !!t.surface]));
       }
     }
-    const near = grid(streets, 250), memo = new Map();
-    const urbanAt = p => {
-      if (!memo.has(p)) memo.set(p, near(p).length >= 4);
-      return memo.get(p);
-    };
-    const viewsNear = grid(views, 600), waterNear = grid(water, 350);
     const closest = p => {
       let best = null, bd = 6000;
       for (const q of places) { const d = dist(p, q); if (d < bd) { bd = d; best = q[2]; } }
@@ -162,11 +180,8 @@ const Core = (() => {
           let m = measure(pts, urbanAt);
           if (m.len < MIN_LEN) continue;
           if (m.oneway < -300) { pts = flip(pts); m.oneway = -m.oneway; }
-          const seen = new Set(), steps = resample(pts, 200);
-          let wet = 0;
-          for (const p of steps) { viewsNear(p).forEach(v => seen.add(v)); if (waterNear(p).length) wet++; }
           roads.push({
-            name: g.name, pts, ...m, oneway: m.oneway > 300, views: seen.size, water: wet / steps.length,
+            name: g.name, pts, ...m, oneway: m.oneway > 300, ...sceneryOf(pts),
             from: closest(pts[0]), to: closest(pts[pts.length - 1]),
           });
         }
@@ -229,5 +244,5 @@ const Core = (() => {
     return Math.round(100 * sum * (1 - .5 * r.urban) * (1 - .12 * r.narrow));
   }
 
-  return { dist, radius, weight, chain, resample, buildRoads, addRelief, score, PROFILES };
+  return { dist, radius, weight, chain, resample, measure, urbanIndex, scenery, buildRoads, addRelief, score, PROFILES };
 })();

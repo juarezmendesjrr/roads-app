@@ -34,3 +34,8 @@ body.driving #panel{flex-basis:0;padding:0}
   body{flex-direction:row-reverse}
   #panel{flex:0 0 min(400px,45%)}
 }
+.loop{margin:12px 0 0;padding:0;border:0;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:6px 12px}
+.loop legend{float:left;padding:0;font-weight:700}
+.loop label{justify-self:end;color:var(--soft);font-size:15px}
+.loop .actions{grid-column:1/-1}
+select{font:inherit;font-size:16px;min-height:44px;padding:0 8px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
