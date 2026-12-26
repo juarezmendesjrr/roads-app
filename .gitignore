@@ -1,0 +1,41 @@
+# Node / React Native
+node_modules/
+npm-debug.log*
+yarn-error.log*
+.expo/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# iOS
+app/ios/Pods/
+app/ios/build/
+*.xcworkspace
+!default.xcworkspace
+xcuserdata/
+
+# Android
+app/android/.gradle/
+app/android/build/
+app/android/app/build/
+*.keystore
+!debug.keystore
+
+# Python / backend
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Env / secrets
+.env
+.env.*
+*.pem
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

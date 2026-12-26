@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Curvas</title>
+<meta name="theme-color" content="#17201d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Curvas">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-180.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+<button id="follow" hidden aria-pressed="false">Seguir minha posição</button>
+<main id="panel">
+  <div class="actions">
+    <button id="me" class="primary">Perto de mim</button>
+    <button id="go">Buscar no mapa</button>
+  </div>
+  <div class="tabs" role="group" aria-label="O que você procura">
+    <button data-p="curvas">Curvas</button>
+    <button data-p="equilibrio">Equilíbrio</button>
+    <button data-p="vista">Vista</button>
+    <button data-p="salvas">Salvas</button>
+  </div>
+  <p id="status" role="status"></p>
+  <ol id="list"></ol>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
