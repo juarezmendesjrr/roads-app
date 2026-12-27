@@ -19,8 +19,10 @@ const Catalog = (() => {
   const near = (p, km) => roads.map(r => ({ ...r, away: away(r, p) })).filter(r => r.away <= km * 1000);
   const within = (s, w, n, e) => roads.filter(r => marks(r).some(q => q[0] >= s && q[0] <= n && q[1] >= w && q[1] <= e));
 
-  // Minutos para chegar, só com a distância em linha reta: 35% de desvio a 60 km/h
-  const reachTime = m => m < 3000 ? 0 : m / 1000 * 1.35;
+  // Trajeto por estrada estimado só com a linha reta. Curvas ajustadas a 433 trajetos do OSRM em Portugal (27/12/2026),
+  // sem trânsito: erro mediano de 9% na distância e 12% no tempo
+  const roadKm = m => 1.87 * (m / 1000) ** .94, roadMin = m => 2.8 * (m / 1000) ** .8;
+  const reachTime = m => m < 3000 ? 0 : roadMin(m);
   // Onde vale a pena começar um circuito: qualidade das estradas ao redor, descontado o tempo de ir e voltar
   function hub(home, minutes) {
     const cand = near(home, minutes / 2).map(r => ({ r, q: Core.score(r, 'equilibrio'), mid: marks(r)[1], mins: Math.min(r.len, 12000) / 750 }))
@@ -44,5 +46,5 @@ const Catalog = (() => {
     }
     return best;
   }
-  return { load, all: () => roads, covers, touches, away, near, within, hub, get size() { return roads.length; } };
+  return { load, roadKm, roadMin, all: () => roads, covers, touches, away, near, within, hub, get size() { return roads.length; } };
 })();

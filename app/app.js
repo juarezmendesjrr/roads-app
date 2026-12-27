@@ -6,7 +6,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const km = m => (m / 1000).toFixed(1).replace('.', ',');
 const tell = t => $('status').textContent = t;
-const say = t => { tell(t); if (docked()) toast(t, /…$|segundos/.test(t) ? 60000 : 5000); };   // com a lista recolhida, o recado aparece sobre o mapa
+const say = t => { if (!open) tell(t); if (open || docked()) toast(t, /…$|segundos/.test(t) ? 60000 : 5000); };   // com a lista recolhida ou uma rota aberta, o recado flutua, sem empurrar o conteúdo
 
 const firstTime = !store.get('view', null), view = store.get('view', { c: [39.7, -8.1], z: 7 });
 const map = L.map('map', { zoomControl: false, minZoom: 4 }).setView(view.c, view.z);
@@ -146,7 +146,7 @@ async function searchNear(p) {
   await catalog;
   const km = +$('radius').value;
   if (Catalog.covers(p)) {
-    if (km) return run('Procurando estradas…', NONE, async () => Catalog.near(p, km));
+    if (km) return run('Procurando estradas…', NONE, async () => Catalog.near(p, km).filter(r => Catalog.roadKm(toStart(r, p)) <= km));
     if (level === 'bar') sheet('half');
     center(p, 10); return roam();
   }
@@ -215,9 +215,13 @@ const mine = r => r.loop ? 0 : stars[idOf(r)]?.n || 0;
 const fromSites = r => r.cites ? Math.min(5, 2 + r.cites.length) : 0;
 const minutesOf = r => r.loop ? r.minutes : Math.max(1, Math.round(r.len / 750 * (1 + .5 * r.urban)));   // 45 km/h, ou 30 dentro de povoação
 const base = () => origin?.at || me;   // de onde se conta a distância
+// Ponta por onde se começa: a mais perto, como no link do Google Maps, ou a única possível em mão única
+const toStart = (r, p) => r.loop || r.oneway ? Core.dist(p, r.pts[0]) : Math.min(Core.dist(p, r.pts[0]), Core.dist(p, r.pts[r.pts.length - 1]));
+const byRoad = (m, a, b) => m < 6e5 && (mainland(a) && mainland(b) || m < 65000);   // entre ilhas e o continente não há estrada
+const about5 = n => n < 30 ? Math.max(1, Math.round(n)) : Math.round(n / 5) * 5;
 const SORTS = {   // [nome, valor, 1 = do menor para o maior]
   nota: ['Melhor nota', r => Core.score(r, profile)],
-  perto: ['Mais perto de mim', r => r.loop || !base() ? 0 : Catalog.away(r, base()), 1],
+  perto: ['Mais perto de mim', r => r.loop || !base() ? 0 : toStart(r, base()), 1],
   estrelas: ['Mais estrelas', r => mine(r) || fromSites(r)],
   longo: ['Percurso mais longo', r => r.len],
   curto: ['Percurso mais curto', r => r.len, 1],
@@ -424,7 +428,7 @@ function render() {
     const pts = latlng(r), li = document.createElement('li');
     const back = L.polyline(pts, { className: 'case', interactive: false }).addTo(layers), line = L.polyline(pts, { className: 'line' }).addTo(layers);
     const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).addTo(layers);
-    const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), `${km(r.len)} km`, !r.loop && '~' + duration(minutesOf(r)), r.away >= 1000 && `a ${Math.round(r.away / 1000)} km de distância`, r.profile && `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
+    const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), `${km(r.len)} km`, !r.loop && '~' + duration(minutesOf(r)), r.away >= 1000 && base() && (m => byRoad(m, base(), r.pts[0]) ? `a ~${Math.round(Catalog.roadKm(m))} km` : `a ${Math.round(m / 1000)} km em linha reta`)(toStart(r, base())), r.profile && `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
     li.innerHTML = `<button class="road">${photo(r)}<span>${plate(r)}<span class="title">${esc(place(r))}</span>${about(r)}${rating(r)}<span class="facts">${facts}</span></span>
       <span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span></button>`;
     watchPhoto(li, r);
@@ -604,12 +608,13 @@ function details(r) {
   const names = { equilibrio: 'Equilíbrio', curvas: 'Mais curvas', vista: 'Mais vista' };
   d.innerHTML = `${photo(r)}
     <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1>${about(r)}</div><span class="score" aria-label="nota">${Core.score(r, profile)}</span>
-    <p>${r.loop ? esc(through(r)) + '. ' : ''}Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p></div>
+    ${r.loop ? `<p>${esc(through(r))}</p>` : ''}<p class="reach">${reach(r)}</p></div>
     ${r.loop ? '' : `<div class="rate">${r.cites ? `<p>${row(fromSites(r))}<span>Recomendada por ${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</span></p>` : ''}
     <div role="group" aria-label="Sua avaliação"><span>${mine(r) ? 'Sua avaliação' : 'Já dirigiu? Avalie'}</span><span class="pick">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-pressed="${n === mine(r)}" aria-label="${n} estrela${n > 1 ? 's' : ''}" class="${n <= mine(r) ? 'on' : ''}">★</button>`).join('')}</span></div></div>`}
     <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
     <ul class="traits">${good.map(t => `<li>${esc(t)}</li>`).join('')}${care.map(t => `<li class="care"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span class="sr">Atenção: </span>${esc(t)}</li>`).join('')}</ul>
-    ${r.travel ? `<p class="far">Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.</p>` : ''}${chart(r)}
+    ${r.travel && (!me || origin?.at) ? `<p class="far">Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.</p>` : ''}${chart(r)}
+    <p class="credit">Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p>
     <p class="credit">Imagem aérea do trecho mais ${r.look ? 'perto do mar' : 'sinuoso'}: ${mainland(bend(r)) ? AERIAL : SENTINEL}</p>`;
   d.querySelectorAll('[data-star]').forEach(b => b.onclick = () => {   // tocar na mesma estrela apaga a avaliação
     const n = +b.dataset.star, next = { ...stars };
@@ -620,9 +625,17 @@ function details(r) {
     const old = items.find(i => i.r === r)?.row.querySelector('.title');   // atualiza a linha da lista, que está por baixo
     if (old) { old.parentNode.querySelector('.stars')?.remove(); (old.parentNode.querySelector('.fame') || old).insertAdjacentHTML('afterend', rating(r)); }
   });
+  d.querySelector('.reach').onclick = e => { if (e.target.closest('button')) locate(report); };
   watchPhoto(d, r);
   explore(d, r);
   return d.childNodes;
+}
+// Quanto falta até o início: estimado pela linha reta, no aparelho, sem mandar a posição a ninguém
+function reach(r) {
+  const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.500S5 15.300 5 9.700a7 7 0 0 1 14 0c0 5.600-7 11.800-7 11.800Z"/><circle cx="12" cy="9.700" r="2.300"/></svg>';
+  if (!me) return gps ? `<button>${icon}<span>Ver a distância até você</span></button>` : '';
+  const m = toStart(r, me);
+  return icon + `<span>${m < 700 ? 'A menos de 1 km de você' : byRoad(m, me, r.pts[0]) ? `A ~${Math.round(Catalog.roadKm(m))} km de você<i> · </i>${duration(about5(Catalog.roadMin(m)))}` : `A ${Math.round(m / 1000)} km de você, em linha reta`}</span>`;
 }
 // Botões do topo e ação principal: ficam fora da rolagem, sempre à vista
 function frame() {
@@ -719,6 +732,7 @@ function showMe(p) {
   me = [p.coords.latitude, p.coords.longitude];
   if (!dot) dot = L.circleMarker(me, { radius: 9, color: '#fff', weight: 3, fillColor: '#1c6dd0', fillOpacity: 1 }).addTo(map);
   dot.setLatLng(me); $('follow').hidden = false;
+  const line = open && $('detail').querySelector('.reach'); if (line) line.innerHTML = reach(open);
 }
 const geoError = e => say(!isSecureContext ? 'O navegador só libera o GPS em páginas https. Leve o mapa até a zona e toque em Buscar nesta área.'
   : e?.code === 1 ? 'O acesso à localização está bloqueado. Libere nos ajustes do navegador ou use Buscar nesta área.'
@@ -967,6 +981,7 @@ wide.addEventListener('change', () => { arrange(); frame(); if (wide.matches && 
 addEventListener('resize', () => { map.invalidateSize(); sheet(); });
 
 if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(me, 10, { jump: true }); }
+else if (gps) navigator.permissions?.query({ name: 'geolocation' }).then(s => { if (s.state === 'granted') gps.getCurrentPosition(showMe, () => {}, { maximumAge: 300000 }); }).catch(() => {});   // já autorizada: usa sem perguntar nem mexer no mapa
 render();
 if (roads.length) { $('here').hidden = true; if (+$('radius').value && shown().length) fit(shown(), true); }
 if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) whole(true);   // primeira vez: Portugal inteiro

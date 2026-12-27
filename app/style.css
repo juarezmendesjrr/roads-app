@@ -135,7 +135,7 @@ label.chip::after,#kinds::after{content:"";width:6px;height:6px;margin:-5px 0 0 
 .plate{display:inline-block;padding:4px 7px 2px;border-radius:4px;background:var(--ink);color:var(--bg);font-weight:700;font-size:13px;line-height:16px}
 .title{display:block;margin-top:4px;font-weight:700;font-size:16.5px;line-height:1.25}
 .facts{display:block;margin-top:2px;color:var(--soft);font-size:14px;line-height:1.35}
-.facts i,.leaflet-control-attribution{font-family:system-ui,sans-serif;font-style:normal}
+.facts i,.reach i,.leaflet-control-attribution{font-family:system-ui,sans-serif;font-style:normal}
 .score{font-family:var(--num);font-weight:800;font-size:28px;font-variant-numeric:tabular-nums}
 [data-theme=dark] .score{font-size:38px;font-weight:600}
 [data-theme=dark] .on .score{color:var(--hot)}
@@ -227,7 +227,13 @@ label.chip::after,#kinds::after{content:"";width:6px;height:6px;margin:-5px 0 0 
 .tags span{padding:4px 9px 2px;border-radius:12px;background:var(--bg);color:var(--ink);font-size:13px;font-weight:600;line-height:18px;box-shadow:0 1px 4px #0004}
 
 .fame{display:block;margin-top:2px;font-size:14px;line-height:1.35;font-weight:600}
-.top p a{color:inherit}
+.top p a,.credit a{color:inherit}
+.credit{margin:0 0 6px}
+.reach,.reach button{display:flex;align-items:center;gap:7px}
+.top .reach{color:var(--ink);font-weight:600}
+.reach:empty{display:none}
+.reach button{min-height:44px;margin:-10px 0;padding:0;background:none;text-decoration:underline;text-underline-offset:3px}
+.reach svg{flex:none;width:18px;height:18px;margin-top:-3px;color:var(--hot)}
 
 #order{position:relative;display:inline-flex;align-items:center;gap:6px;height:32px;margin:-6px 16px 8px;color:var(--ink);font-weight:600;font-size:14.5px}
 #order svg{width:18px;height:18px}
@@ -249,6 +255,7 @@ label.chip::after,#kinds::after{content:"";width:6px;height:6px;margin:-5px 0 0 
 .group:focus-visible{outline:3px solid var(--ink);outline-offset:6px;border-radius:50%}
 .pill.on b{box-shadow:0 0 0 2.5px var(--bg),0 2px 8px #0006}   /* separa a nota escolhida dos grupos, que têm a mesma cor */
 
+@media not all and (min-width:800px){#detail .photo{aspect-ratio:20/7;margin-bottom:12px}}   /* cabe a distância até a pessoa sem rolar */
 /* movimento */
 @keyframes rise{from{opacity:0;transform:translateY(14px)}}
 @keyframes drop{from{opacity:0;transform:translateY(-14px) scale(.94)}}
