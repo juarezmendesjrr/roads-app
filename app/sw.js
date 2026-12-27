@@ -1,6 +1,6 @@
 // Rede primeiro (para receber versões novas), cópia guardada quando não há sinal.
-const CACHE = 'curvas-7';
-const SHELL = ['./', 'style.css', 'mapstyle.js', 'core.js', 'catalog.js', 'loop.js', 'app.js', 'manifest.webmanifest', 'icon-180.png',
+const CACHE = 'curvas-8';
+const SHELL = ['./', 'style.css', 'mapstyle.js', 'core.js', 'catalog.js', 'cluster.js', 'loop.js', 'app.js', 'manifest.webmanifest', 'icon-180.png',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.css',

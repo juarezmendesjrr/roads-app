@@ -12,7 +12,7 @@ const map = L.map('map', { zoomControl: false, minZoom: 4 }).setView(view.c, vie
 map.createPane('base').style.zIndex = 200; map.createPane('shade').style.zIndex = 210; map.createPane('names').style.zIndex = 220;
 map.on('moveend', () => { const c = map.getCenter(); store.set('view', { c: [c.lat, c.lng], z: map.getZoom() }); });
 
-const layers = L.layerGroup().addTo(map);
+const layers = L.layerGroup().addTo(map), groups = L.layerGroup().addTo(map);
 let roads = store.get('last', []), saved = store.get('saved', []);
 let profile = store.get('tab', 'equilibrio'), showSaved = false, me = null, dot = null;
 let watch = null, lock = null, active = null, open = null;   // active: destacada no mapa; open: com o detalhe na tela
@@ -358,7 +358,6 @@ function watchPhoto(el, r) {
     if (hi - lo < 4) swap();
   };
 }
-const specks = L.canvas({ padding: .2, tolerance: 6 });
 let items = [];   // o que está na tela: estrada, linhas, etiqueta e botão da lista
 function render() {
   const list = shown();
@@ -381,17 +380,53 @@ function render() {
     $('list').append(li);
     return it;
   });
-  if (!showSaved && !open) for (const r of ranked(profile).slice(limit)) if (r !== pinned)   // as outras, em pontos
-    L.circleMarker(r.pts[r.pts.length >> 1].slice(0, 2), { renderer: specks, radius: map.getZoom() < 9 ? 2.5 : 4, weight: map.getZoom() < 9 ? .5 : 1.5, color: '#fff', fillColor: getComputedStyle(document.documentElement).getPropertyValue('--road').trim(), fillOpacity: 1 }).on('click', () => { pinned = r; pick(r); }).addTo(layers);
   $('list').hidden = !!open || !list.length; $('detail').hidden = !open;
   $('detail').replaceChildren(...open ? details(open) : []);
-  mark(active); spread(); sheet();
+  sheet(); group(); mark(active); spread();
+}
+// Longe, as estradas próximas viram um grupo com a quantidade. Tocar aproxima até ele se dividir.
+let extras = [], bubbles = [], clusters = {};   // extras: estradas sozinhas no mapa que não estão na parte carregada da lista
+function pool() {   // no modo livre conta o país todo, para os números não mudarem ao arrastar o mapa
+  const key = roaming && !showSaved ? 'livre|' + kinds : null;
+  if (key ? clusters.key !== key || clusters.size !== Catalog.size : clusters.roads !== roads || clusters.saved !== (showSaved && saved) || clusters.kinds !== kinds) {
+    const list = key ? Catalog.all().filter(r => kinds.every(k => KINDS[k][2](r))) : showSaved ? saved : ranked(profile);
+    clusters = { key, size: Catalog.size, roads, kinds, saved: showSaved && saved, at: Cluster.build(list.filter(r => !r.loop)) };
+  }
+  return clusters.at(map.getZoom());
+}
+function group() {
+  groups.clearLayers(); extras = []; bubbles = [];
+  const listed = new Map(items.map(it => [it.r.pts, it])), alone = new Set(), area = map.getBounds().pad(.3);
+  if (!open) for (const c of pool()) {
+    if (c.roads.length === 1) {
+      const r = c.roads[0], pts = latlng(r);
+      if (listed.has(r.pts)) { alone.add(r.pts); continue; }
+      if (!area.contains(c.at)) continue;
+      const choose = () => { const own = ranked(profile).find(x => x.pts === r.pts) || r; pinned = own; pick(own); };
+      const back = L.polyline(pts, { className: 'case', interactive: false }).addTo(groups), line = L.polyline(pts, { className: 'line' }).on('click', choose).addTo(groups);
+      const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).on('click', choose).addTo(groups);
+      extras.push({ r, back, line, pill });
+    } else if (area.contains(c.at)) {
+      const n = c.roads.length, size = n < 10 ? 36 : n < 50 ? 42 : n < 200 ? 48 : 54, text = `${n} rotas. Aproximar`;
+      L.marker(c.at, { title: text, alt: text, icon: L.divIcon({ className: 'group', html: `<b>${n}</b>`, iconSize: [size, size] }) }).on('click', () => enter(c)).addTo(groups)._icon.setAttribute('aria-label', text);
+      bubbles.push({ at: c.at, size });
+    }
+  }
+  for (const it of items) it.grouped = !open && !it.r.loop && !alone.has(it.r.pts);
+}
+function enter(c) {
+  const f = free(), pad = { paddingTopLeft: [f.l + 20, f.t + 20], paddingBottomRight: [f.r + 20, f.b + 20] }, b = L.latLngBounds(c.roads.map(r => r.pts[r.pts.length >> 1].slice(0, 2)));
+  const z = Math.min(13, Math.max(map.getZoom() + 1, map.getBoundsZoom(b, false, L.point(f.l + f.r + 40, f.t + f.b + 40))));
+  const mid = map.project(b.getCenter(), z).add([(f.r - f.l) / 2, (f.b - f.t) / 2]);   // o centro da parte livre, não o da tela
+  map.setView(map.unproject(mid, z), z);
 }
 // Só troca o destaque: refazer a lista perderia a rolagem
 function mark(r) {
   if (!open) active = r;
   for (const it of items) {
-    const on = it.r === active;
+    const on = it.r === active, away = it.grouped && !on;   // dentro de um grupo, só a escolhida aparece
+    for (const l of [it.back, it.line]) l._path?.classList.toggle('away', away);
+    it.pill._icon?.classList.toggle('away', away);
     for (const l of [it.back, it.line]) { l._path?.classList.toggle('on', on); l._path?.classList.toggle('dim', !!open && !on); if (on) l.bringToFront(); }
     it.pill._icon?.classList.toggle('on', on); it.pill.setZIndexOffset(on ? 1000 : 0); it.pill.setOpacity(open && !on ? .5 : 1);
     it.row.classList.toggle('on', on);
@@ -399,8 +434,9 @@ function mark(r) {
 }
 // Cada etiqueta anda pela própria estrada até não cobrir outra
 function spread() {
-  const used = [];
-  for (const it of items) {
+  const used = bubbles.map(b => map.latLngToLayerPoint(b.at));
+  for (const it of [...items, ...extras]) {
+    if (it.grouped && it.r !== active) continue;
     const p = it.r.pts, at = f => map.latLngToLayerPoint(p[Math.round(f * (p.length - 1))].slice(0, 2)), clear = q => used.every(u => Math.abs(u.x - q.x) > 38 || Math.abs(u.y - q.y) > 28);
     const f = [.5, .35, .65, .2, .8, .05, .95].find(f => clear(at(f)));
     it.pill._icon?.classList.toggle('dot', f === undefined); if (it.r !== active) it.pill.setZIndexOffset(f === undefined ? -500 : 0);   // sem espaço, vira um ponto até aproximar o mapa
@@ -408,7 +444,7 @@ function spread() {
     used.push(at(f)); it.pill.setLatLng(p[Math.round(f * (p.length - 1))].slice(0, 2));
   }
 }
-map.on('zoomend', spread);
+map.on('moveend', () => { if (!open) { group(); mark(active); } spread(); });   // vale também para o zoom
 
 let before = null;   // onde o mapa estava antes de abrir uma estrada
 function pick(r) {
