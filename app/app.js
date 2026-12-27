@@ -275,8 +275,8 @@ const docked = () => !wide.matches && level === 'bar';
 const safeTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe')) || 0;
 // recolhida cabem só alça (22), busca (56), filtros (46) e seções (74); com uma estrada aberta, alça, botões (52) e ação (76)
 const dock = () => 22 + (open ? 52 + 76 : 56 + (showSaved ? 0 : 46) + 74);
-const paged = () => !!open && !wide.matches;   // no celular, a rota aberta por inteiro vira página: vai até o topo e perde os cantos
-const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight - (paged() ? 0 : safeTop() + 8) : Math.round(innerHeight * .62);
+const paged = () => !wide.matches;   // no celular, a folha inteira (lista ou rota) vira página: vai até o topo e perde os cantos
+const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight : Math.round(innerHeight * .62);
 const sheetHeight = () => wide.matches ? 0 : sizeOf(level);
 function shape(h) {   // a forma acompanha a altura: solta e de vidro embaixo, encostada e opaca ao abrir
   const at = document.documentElement.style;
@@ -338,8 +338,8 @@ $('body').addEventListener('touchstart', e => { touch = !wide.matches && e.touch
 $('body').addEventListener('touchmove', e => {
   if (!touch) return;
   const dx = e.touches[0].clientX - touch.x, dy = e.touches[0].clientY - touch.y;
-  if (touch.mine === null) {   // com uma estrada aberta a meia altura, rolar sobe a folha inteira antes de mexer no conteúdo
-    touch.top = $('body').scrollTop; touch.mine = Math.abs(dy) > Math.abs(dx) && (dy > 0 ? touch.top <= 0 : !!open && level === 'half');
+  if (touch.mine === null) {   // a meia altura, rolar sobe a folha inteira antes de mexer no conteúdo
+    touch.top = $('body').scrollTop; touch.mine = Math.abs(dy) > Math.abs(dx) && (dy > 0 ? touch.top <= 0 : level === 'half');
     if (touch.mine) dragStart(touch.y);
   }
   if (!touch.mine) return;
@@ -350,7 +350,7 @@ $('body').addEventListener('touchmove', e => {
 }, { passive: false });
 for (const e of ['touchend', 'touchcancel']) $('body').addEventListener(e, () => { if (touch?.mine) dragEnd(); touch = null; });
 
-$('body').addEventListener('wheel', e => { if (!wide.matches && open && level === 'half' && e.deltaY > 0) { e.preventDefault(); sheet('full'); } }, { passive: false });
+$('body').addEventListener('wheel', e => { if (!wide.matches && level === 'half' && e.deltaY > 0) { e.preventDefault(); sheet('full'); } }, { passive: false });
 
 let pinned = null;   // estrada escolhida na busca: aparece mesmo fora das 10 melhores
 const shown = () => showSaved ? order(saved, profile) : pinned ? [pinned, ...ranked(profile).filter(r => idOf(r) !== idOf(pinned)).slice(0, limit)] : ranked(profile).slice(0, limit);
@@ -632,7 +632,7 @@ function pick(r) {
   $('back').focus({ preventScroll: true, focusVisible: false });
 }
 function closeDetail() {
-  const it = items.find(i => i.r === open); open = null; ghost?.remove(); if (!wide.matches && level === 'full' && prior) level = prior; render();
+  const it = items.find(i => i.r === open); open = null; ghost?.remove(); if (!wide.matches && prior && (level === 'full' || level === 'half' && prior === 'full')) level = prior; render();
   const row = items.find(i => i.r === it?.r)?.row;
   row?.scrollIntoView({ block: 'center' }); row?.focus({ preventScroll: true, focusVisible: false });
   if (before && roaming) fly(...before);
@@ -660,7 +660,7 @@ function details(r) {
   const views = shots(r), sky = views.every(v => mainland(v.c)) ? AERIAL : views.some(v => mainland(v.c)) ? `${AERIAL} e ${SENTINEL}` : SENTINEL, rise = chart(r);
   d.innerHTML = `${bento(r, views)}
     <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div><span class="score" aria-label="nota">${Core.score(r, profile)}</span><p class="reach">${reach(r)}</p></div>
-    <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+    <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${String(v).replace(/ ?([a-z]+)/g, ' <small>$1</small>')}</dd></div>`).join('')}</dl>
     ${story.length ? `<section class="story"><h2>Sobre a rota</h2>${story.map(t => `<p>${t}</p>`).join('')}</section>` : ''}
     ${r.cites ? `<section class="sites"><h2>Recomendada por</h2>${row(fromSites(r))}<p>${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</p></section>` : ''}
     ${r.loop ? '' : '<section class="rate" role="group" aria-label="Sua avaliação"></section>'}
@@ -741,7 +741,7 @@ function reach(r) {
 // Botões do topo e ação principal: ficam fora da rolagem, sempre à vista
 function frame() {
   const r = open; $('bar').hidden = $('cta').hidden = !r; $('find').hidden = $('filters').hidden = $('tabs').hidden = !!r && !wide.matches;
-  document.body.classList.toggle('page', paged()); $('name').textContent = r ? place(r) : '';
+  document.body.classList.toggle('page', !!r && paged()); $('name').textContent = r ? place(r) : '';
   if (!r) return;
   const on = saved.some(x => idOf(x) === idOf(r)); $('save').setAttribute('aria-pressed', on);
   $('save').title = 'Salvar'; $('save').setAttribute('aria-label', 'Salvar');
@@ -1076,8 +1076,8 @@ $('follow').onclick = () => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && watch !== null) keepAwake(); });
 // Busca, filtros e seções são as mesmas peças: no computador ficam no cabeçalho e ao lado do painel; no celular, dentro da folha
 function arrange() {
-  if (wide.matches) { $('head').append($('find'), $('tabs')); $('head').after($('filters')); }
-  else { $('handle').after($('find'), $('filters')); $('panel').append($('tabs')); }
+  if (wide.matches) { $('head').append($('find'), $('tabs')); $('head').after($('filters')); $('bar').after($('status'), $('order')); }
+  else { $('handle').after($('find'), $('filters')); $('panel').append($('tabs')); $('body').prepend($('status'), $('order')); }   // contagem e ordem rolam com a lista
 }
 arrange();
 wide.addEventListener('change', () => { arrange(); frame(); if (wide.matches && level === 'bar') level = 'half'; sheet(); });
