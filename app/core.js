@@ -1,5 +1,5 @@
 // Cálculo das estradas. Sem dependências e sem DOM, para poder ser testado sozinho.
-// Um ponto é [lat, lon, sentido, estreita, pisoConhecido]:
+// Um ponto é [lat, lon, sentido, largura, pisoConhecido]:
 //   sentido: 1 = mão única na ordem dos pontos, -1 = contra, 0 = mão dupla.
 const Core = (() => {
   const RAD = Math.PI / 180;
@@ -33,6 +33,15 @@ const Core = (() => {
         for (const q of m.get(id(i + a, j + b)) || []) if (dist(p, q) <= cell) out.push(q);
       return out;
     };
+  }
+
+  // Largura estimada: 1 = duas faixas folgadas, 0 = uma só. A medida real quase nunca está no mapa
+  const CLASS_WIDTH = { trunk: 1, primary: 1, secondary: .9, tertiary: .6, unclassified: .2 };
+  function roadWidth(t) {
+    const w = parseFloat(t.width), lanes = parseInt(t.lanes, 10);
+    if (w > 0) return Math.min(1, Math.max(0, (w - 3.5) / 2.5));
+    if (lanes === 1 && t.oneway !== 'yes') return 0;
+    return Math.max(CLASS_WIDTH[t.highway] ?? .5, lanes >= 2 || t.lane_markings === 'yes' ? .85 : 0);
   }
 
   const flip = line => line.slice().reverse().map(p => [p[0], p[1], -p[2] || 0, p[3], p[4]]);
@@ -94,12 +103,12 @@ const Core = (() => {
   }
 
   function measure(pts, urbanAt) {
-    let len = 0, curvy = 0, urban = 0, narrow = 0, known = 0, oneway = 0;
+    let len = 0, curvy = 0, urban = 0, wide = 0, known = 0, oneway = 0;
     for (let i = 1; i < pts.length; i++) {
       const s = dist(pts[i - 1], pts[i]);
       len += s;
       if (urbanAt(pts[i])) urban += s;
-      if (pts[i][3]) narrow += s;
+      wide += s * pts[i][3];
       if (pts[i][4]) known += s;
       oneway += s * pts[i][2];
     }
@@ -107,7 +116,35 @@ const Core = (() => {
       const seg = (dist(pts[i - 1], pts[i]) + dist(pts[i], pts[i + 1])) / 2;
       if (!urbanAt(pts[i])) curvy += Math.min(seg, 60) * weight(radius(pts[i - 1], pts[i], pts[i + 1]));
     }
-    return { len, ratio: curvy / len, urban: urban / len, narrow: narrow / len, known: known / len, oneway };
+    return { len, ratio: curvy / len, urban: urban / len, wide: wide / len, known: known / len, oneway };
+  }
+
+  // Ritmo: parte do percurso em sequências de curvas (retas de até LINK metros entre elas, RUN metros ou mais ao todo).
+  // Melhor trecho: a maior concentração de curvas em BEST metros seguidos, ou na estrada toda se for menor.
+  const LINK = 120, RUN = 800, BEST = 5000;
+  function flow(pts, urbanAt) {
+    const n = pts.length, at = [0], sum = [0];
+    let from = -1, last = -1, linked = 0;
+    const close = () => { if (from >= 0 && last - from >= RUN) linked += last - from; from = -1; };
+    for (let i = 1; i < n; i++) at.push(at[i - 1] + dist(pts[i - 1], pts[i]));
+    for (let i = 1; i < n; i++) {
+      let c = 0;
+      if (i < n - 1 && !urbanAt(pts[i])) {
+        const w = weight(radius(pts[i - 1], pts[i], pts[i + 1]));
+        c = Math.min((at[i + 1] - at[i - 1]) / 2, 60) * w;
+        if (w > 0) { if (from >= 0 && at[i] - last > LINK) close(); if (from < 0) from = at[i]; last = at[i]; }
+      }
+      sum.push(sum[i - 1] + c);
+    }
+    close();
+    const len = at[n - 1];
+    let peak = sum[n - 1] / len;
+    if (len > BEST) for (let i = 0, j = 0; ; i++) {
+      while (j < n && at[j] - at[i] < BEST) j++;
+      if (j >= n) break;
+      peak = Math.max(peak, (sum[j] - sum[i]) / (at[j] - at[i]));
+    }
+    return { flow: linked / len, peak };
   }
 
   // Pontos a cada `step` metros ao longo da linha
@@ -135,44 +172,64 @@ const Core = (() => {
     };
   }
 
-  // Mirantes a menos de 600 m e parte do percurso a menos de 350 m de rio ou mar
+  // Mirantes a menos de 600 m, parte do percurso a menos de 350 m de rio ou mar e parte a menos de 600 m do mar
   function sceneryIndex(elements) {
-    const views = [], water = [];
+    const views = [], water = [], sea = [];
     for (const e of elements) {
       const t = e.tags || {};
       if (t.tourism === 'viewpoint') views.push([e.lat, e.lon]);
       else if ((t.waterway || t.natural === 'coastline') && e.geometry?.length > 1)
-        for (const p of resample(e.geometry.map(g => [g.lat, g.lon]), 150)) water.push(p);
+        for (const p of resample(e.geometry.map(g => [g.lat, g.lon]), 150)) { water.push(p); if (t.natural) sea.push(p); }
     }
-    const viewsNear = grid(views, 600), waterNear = grid(water, 350);
+    const viewsNear = grid(views, 600), waterNear = grid(water, 350), seaNear = grid(sea, 600);
     return pts => {
       const seen = new Set(), steps = resample(pts, 200);
-      let wet = 0;
-      for (const p of steps) { viewsNear(p).forEach(v => seen.add(v)); if (waterNear(p).length) wet++; }
-      return { views: seen.size, water: wet / steps.length };
+      let wet = 0, shore = 0;
+      for (const p of steps) { viewsNear(p).forEach(v => seen.add(v)); if (waterNear(p).length) wet++; if (seaNear(p).length) shore++; }
+      return { views: seen.size, water: wet / steps.length, coast: shore / steps.length };
     };
   }
   const scenery = (pts, elements) => sceneryIndex(elements)(pts);
 
+  // O nome vem da povoação mais conhecida por perto: uma vila a 3 km ganha de um lugarejo ao lado
+  const near = (p, places, not) => {
+    let best = null, bd = 6;
+    for (const q of places) {
+      if (Math.abs(q[0] - p[0]) > .12 || q[2] === not) continue;
+      const d = dist(p, q) / q[3];
+      if (d < bd) { bd = d; best = q; }
+    }
+    return best && { name: best[2], d: bd };
+  };
+  const ends = (pts, places) => {
+    const p = pts[0], q = pts[pts.length - 1];
+    let a = near(p, places), b = near(q, places);
+    if (a && b && a.name === b.name) {   // a mesma vila nas duas pontas: a ponta mais longe dela usa outro nome
+      const a2 = near(p, places, a.name), b2 = near(q, places, b.name);
+      if (a.d > b.d && a2) a = a2; else if (b2) b = b2; else if (a2) a = a2;
+    }
+    return { from: a?.name ?? null, to: b?.name ?? null };
+  };
+  // Até que distância, em metros, uma povoação serve de referência
+  function fame(t) {
+    const known = t.wikipedia || t.wikidata || +t.population >= 500;
+    return { city: 6000, town: 5000, village: known ? 2600 : 1600 }[t.place] ?? (known ? 900 : 600);
+  }
+  const town = e => [e.lat, e.lon, (e.tags['name:pt'] || e.tags.name).replace(/ \(.*\)$/, ''), fame(e.tags)];
   // Todas as estradas interessantes de uma resposta da Overpass
   function buildRoads(elements, urbanAt = urbanIndex(elements)) {
     const groups = {}, places = [], sceneryOf = sceneryIndex(elements);
     for (const e of elements) {
       const t = e.tags || {};
       if (e.type === 'node') {
-        if (t.place && t.name) places.push([e.lat, e.lon, t.name]);
+        if (t.place && t.name) places.push(town(e));
       } else if (e.geometry && t.highway && t.junction !== 'roundabout' && t.highway !== 'trunk' && e.geometry.length > 1) {
         const ref = (t.ref || '').split(';')[0].trim(), name = ref || t.name || '';
         const ow = t.oneway === 'yes' ? 1 : t.oneway === '-1' ? -1 : 0;
         const g = groups[name] ??= { name, isRef: !!ref, ways: [] };
-        g.ways.push(e.geometry.map(p => [p.lat, p.lon, ow, t.highway === 'unclassified', !!t.surface]));
+        g.ways.push(e.geometry.map(p => [p.lat, p.lon, ow, roadWidth(t), !!t.surface]));
       }
     }
-    const closest = p => {
-      let best = null, bd = 6000;
-      for (const q of places) { const d = dist(p, q); if (d < bd) { bd = d; best = q[2]; } }
-      return best;
-    };
     const roads = [];
     for (const g of Object.values(groups)) {
       for (const line of chain(g.ways, g.isRef ? 80 : 0)) {
@@ -181,8 +238,8 @@ const Core = (() => {
           if (m.len < MIN_LEN) continue;
           if (m.oneway < -300) { pts = flip(pts); m.oneway = -m.oneway; }
           roads.push({
-            name: g.name, pts, ...m, oneway: m.oneway > 300, ...sceneryOf(pts),
-            from: closest(pts[0]), to: closest(pts[pts.length - 1]),
+            name: g.name, pts, ...m, ...flow(pts, urbanAt), oneway: m.oneway > 300, ...sceneryOf(pts),
+            ...ends(pts, places),
           });
         }
       }
@@ -194,7 +251,7 @@ const Core = (() => {
     const keep = [];
     for (const r of roads.sort((a, b) => b.len - a.len)) {
       const mid = r.pts[r.pts.length >> 1];
-      if (!keep.some(k => k.name === r.name && k.pts.some(p => dist(p, mid) < 60))) keep.push(r);
+      if (!keep.some(k => k.name === r.name && k.pts.some(p => Math.abs(p[0] - mid[0]) < .001 && dist(p, mid) < 60))) keep.push(r);
     }
     return keep;
   }
@@ -226,23 +283,31 @@ const Core = (() => {
     Object.assign(r, { profile: h.map(Math.round), up: Math.round(up), down: Math.round(down), around: Math.round(around / n) });
   }
 
+  // Pesos calibrados em dezembro de 2026 com a N304 (Campeã a Mondim) de referência
   const PROFILES = {
-    curvas:     { curve: .50, size: .25, relief: .20, view: .05 },
-    equilibrio: { curve: .35, size: .20, relief: .20, view: .25 },
-    vista:      { curve: .15, size: .20, relief: .15, view: .50 },
+    curvas:     { curve: .38, flow: .12, size: .18, relief: .15, view: .05, wide: .12 },
+    equilibrio: { curve: .25, flow: .08, size: .18, relief: .15, view: .24, wide: .10 },
+    vista:      { curve: .08, flow: .04, size: .18, relief: .12, view: .48, wide: .10 },
   };
+  const cap = x => Math.min(1, Math.max(0, x));
+  // Cada critério de 0 a 1. Estradas salvas antes desta versão não têm peak, flow e wide
+  function parts(r) {
+    const climb = (r.up || 0) + (r.down || 0);
+    return {
+      curve: cap((r.ratio + (r.peak ?? r.ratio)) / 2 / .95),
+      flow: cap((r.flow ?? .3) / .9),
+      size: Math.sqrt(cap(r.len / 25000)),
+      relief: .5 * cap(climb / (r.len / 1000) / 60) + .5 * cap(climb / 800),
+      // à beira-mar a vista é o próprio mar, mesmo sem montanha
+      view: cap(Math.max(.6 * cap((r.around || 0) / 500) + .3 * cap(2 * (r.water || 0)), .5 * cap((r.around || 0) / 500) + .7 * (r.coast || 0)) + .1 * Math.min(2, r.views)),
+      wide: r.wide ?? 1 - .8 * (r.narrow || 0),
+    };
+  }
   // Nota absoluta (0 a 100): uma zona plana não ganha 100 só por ser a melhor dali
   function score(r, profile) {
-    const w = PROFILES[profile], cap = x => Math.min(1, Math.max(0, x));
-    const parts = {
-      curve: cap(r.ratio / 1.0),
-      size: Math.sqrt(cap(r.len / 15000)),
-      relief: cap(((r.up || 0) + (r.down || 0)) / (r.len / 1000) / 60),
-      view: cap(.6 * cap((r.around || 0) / 500) + .3 * cap(2 * (r.water || 0)) + .1 * Math.min(2, r.views)),
-    };
-    const sum = Object.keys(w).reduce((a, k) => a + w[k] * parts[k], 0);
-    return Math.round(100 * sum * (1 - .5 * r.urban) * (1 - .12 * r.narrow));
+    const w = PROFILES[profile], p = parts(r);
+    return Math.round(100 * Object.keys(w).reduce((a, k) => a + w[k] * p[k], 0) * (1 - .5 * r.urban * (1 - .6 * (r.coast || 0))));   // marginal com casas incomoda menos
   }
 
-  return { dist, radius, weight, chain, resample, measure, urbanIndex, scenery, buildRoads, addRelief, score, PROFILES };
+  return { dist, radius, weight, roadWidth, chain, resample, measure, flow, urbanIndex, scenery, buildRoads, town, ends, dropTwins, addRelief, parts, score, PROFILES };
 })();

@@ -4,41 +4,66 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Curvas</title>
-<meta name="theme-color" content="#17201d">
+<meta name="theme-color" content="#ffffff">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Curvas">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-180.png">
 <link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&family=Overpass:wght@400..800&display=swap">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
+<script>
+// antes de desenhar a tela, para não piscar: escolha guardada ou a do aparelho
+try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('curvas.theme')) || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'); } catch { document.documentElement.dataset.theme = 'light'; }
+</script>
 </head>
 <body>
 <div id="map"></div>
-<button id="follow" hidden aria-pressed="false">Seguir minha posição</button>
+<form id="find" role="search">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
+  <input id="q" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Cidade, lugar ou estrada" aria-label="Buscar cidade, lugar ou estrada" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
+  <button type="button" id="clear" aria-label="Limpar busca" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  <ul id="hits" role="listbox" aria-label="Sugestões" hidden></ul>
+</form>
+<div id="filters" role="group" aria-label="Filtros">
+  <label class="chip"><span></span><select id="profile" aria-label="O que você procura"><option value="equilibrio">Equilíbrio</option><option value="curvas">Mais curvas</option><option value="vista">Mais vista</option></select></label>
+  <button class="chip" id="kinds" popovertarget="types"><span>Tipo</span></button>
+  <label class="chip"><span></span><select id="hours" aria-label="Estradas ou circuito"><option value="0">Estradas</option><option value="1">Circuito de 1 h</option><option value="2">Circuito de 2 h</option><option value="3">Circuito de 3 h</option><option value="4">Circuito de 4 h</option></select></label>
+  <label class="chip"><span></span><select id="radius" aria-label="Distância máxima"><option value="0">Qualquer distância</option><option value="15">Até 15 km</option><option value="30">Até 30 km</option><option value="50">Até 50 km</option><option value="100">Até 100 km</option><option value="200">Até 200 km</option></select></label>
+  <button class="chip" id="saved" aria-pressed="false">Salvas</button>
+</div>
+<button id="here" class="chip">Buscar nesta área</button>
+<div id="tools">
+  <button id="layers" popovertarget="menu" aria-label="Camadas do mapa" title="Camadas do mapa"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 9 5-9 5-9-5Z"/><path d="m3.5 13 8.5 4.7 8.5-4.7"/></svg></button>
+  <button id="follow" hidden aria-pressed="false" title="Seguir minha posição"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 3.5 3.5 10.6l7 2.9 2.9 7Z"/></svg><span>Seguir minha posição</span></button>
+  <button id="me" aria-label="Centralizar na minha posição" title="Centralizar na minha posição"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg></button>
+  <button id="zin" class="zoom" aria-label="Aproximar" title="Aproximar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="zout" class="zoom" aria-label="Afastar" title="Afastar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+</div>
+<div id="menu" popover>
+  <fieldset><legend>Tipo de mapa</legend>
+    <label><input type="radio" name="layer" value="mapa">Mapa</label><label><input type="radio" name="layer" value="relevo">Relevo</label>
+    <label><input type="radio" name="layer" value="satelite">Satélite</label><label><input type="radio" name="layer" value="topo">Topográfico</label></fieldset>
+  <fieldset><legend>Aparência</legend>
+    <label><input type="radio" name="theme" value="">Automática</label><label><input type="radio" name="theme" value="light">Clara</label><label><input type="radio" name="theme" value="dark">Escura</label></fieldset>
+</div>
+<div id="types" popover><fieldset><legend>Mostrar só rotas com</legend></fieldset><button class="btn" id="anykind">Limpar</button></div>
 <main id="panel">
-  <div class="actions">
-    <button id="me" class="primary">Perto de mim</button>
-    <button id="go">Buscar no mapa</button>
-  </div>
-  <fieldset class="loop">
-    <legend>Rota circular</legend>
-    <label>Saindo <select id="from"><option value="me">de onde estou</option><option value="map">do centro do mapa</option></select></label>
-    <div class="actions"><button data-h="1">1 hora</button><button data-h="2">2 horas</button><button data-h="3">3 horas</button></div>
-  </fieldset>
-  <div class="tabs" role="group" aria-label="O que você procura">
-    <button data-p="curvas">Curvas</button>
-    <button data-p="equilibrio">Equilíbrio</button>
-    <button data-p="vista">Vista</button>
-    <button data-p="salvas">Salvas</button>
-  </div>
-  <p id="status" role="status"></p>
-  <ol id="list"></ol>
+  <div id="grip"><button id="handle" aria-label="Mudar a altura da lista"></button><p id="status" role="status"></p>
+    <button id="toggle" aria-controls="body"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button></div>
+  <div id="body"><button id="near" class="btn primary" hidden>Buscar perto de mim</button><button id="all" class="btn primary" hidden>Ver Portugal inteiro</button><ol id="list"></ol><button id="more" class="btn" hidden>Mostrar mais</button><section id="detail" hidden></section></div>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
+<script src="mapstyle.js"></script>
 <script src="core.js"></script>
+<script src="catalog.js"></script>
 <script src="loop.js"></script>
 <script src="app.js"></script>
 </body>

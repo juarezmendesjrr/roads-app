@@ -21,7 +21,7 @@ const Loop = (() => {
       const dir = ring || t.oneway === 'yes' ? 1 : t.oneway === '-1' ? -1 : 0;
       for (let a = 0, b = 1; b < g.length; b++) {
         if (uses.get(key(g[b])) < 2) continue;
-        const pts = g.slice(a, b + 1).map(p => [p.lat, p.lon, 0, t.highway === 'unclassified', !!t.surface]);
+        const pts = g.slice(a, b + 1).map(p => [p.lat, p.lon, 0, Core.roadWidth(t), !!t.surface]);
         const from = node(g[a]), to = node(g[b]), m = Core.measure(pts, urbanAt);
         a = b;
         if (from === to || !(m.len > 0)) continue;
@@ -148,7 +148,7 @@ const Loop = (() => {
       used.has(e.id) ? repeated += e.len : used.add(e.id);
       if (e.ref && e.fun > .3 * e.len) refs.set(e.ref, (refs.get(e.ref) || 0) + e.fun);
     }
-    return { pts, used, steps, time, repeated: repeated / len, ...Core.measure(pts, urbanAt),
+    return { pts, used, steps, time, repeated: repeated / len, ...Core.measure(pts, urbanAt), ...Core.flow(pts, urbanAt),
       refs: [...refs].sort((a, b) => b[1] - a[1]).map(x => x[0]) };
   }
 
@@ -244,7 +244,7 @@ const Loop = (() => {
       let area = 0;
       for (let i = 1; i < pts.length; i++) area += (pts[i][1] - pts[i - 1][1]) * (pts[i][0] + pts[i - 1][0] - 2 * pts[0][0]);
       return {
-        loop: true, pts, len: r.len, ratio: r.ratio, urban: r.urban, narrow: r.narrow, known: r.known, repeated: r.repeated,
+        loop: true, pts, len: r.len, ratio: r.ratio, urban: r.urban, wide: r.wide, flow: r.flow, peak: r.peak, known: r.known, repeated: r.repeated,
         minutes: Math.round(r.time / 60), refs: r.refs.slice(0, 4), clockwise: area > 0, oneway: true,
         nav: { stops: viaPoints(g, r.steps), end: start },
         ...Core.scenery(r.pts, elements),
