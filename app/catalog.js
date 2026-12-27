@@ -46,5 +46,5 @@ const Catalog = (() => {
     }
     return best;
   }
-  return { load, roadKm, roadMin, all: () => roads, covers, touches, away, near, within, hub, get size() { return roads.length; } };
+  return { load, decode, roadKm, roadMin, all: () => roads, covers, touches, away, near, within, hub, get size() { return roads.length; } };
 })();

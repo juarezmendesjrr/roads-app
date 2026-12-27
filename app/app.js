@@ -15,7 +15,7 @@ map.createPane('base').style.zIndex = 200; map.createPane('shade').style.zIndex 
 map.on('moveend', () => { const c = map.getCenter(); store.set('view', { c: [c.lat, c.lng], z: map.getZoom() }); });
 
 const layers = L.layerGroup().addTo(map), groups = L.layerGroup().addTo(map);
-let roads = store.get('last', []), saved = store.get('saved', []);
+let roads = store.get('last', []), saved = store.get('saved', []).filter(r => r.pts);   // as roadtrips salvas guardam só o id e voltam quando o arquivo carrega
 let profile = store.get('tab', 'equilibrio'), showSaved = false, me = null, dot = null;
 let watch = null, lock = null, active = null, open = null;   // active: destacada no mapa; open: com o detalhe na tela
 if (!Core.PROFILES[profile]) profile = 'equilibrio';
@@ -125,7 +125,7 @@ async function relief(list) {
 
 const busy = on => {
   document.body.classList.toggle('busy', on);
-  document.querySelectorAll('#me, #here, #filters select').forEach(b => b.disabled = on);
+  document.querySelectorAll('#me, #here, [data-pick]').forEach(b => b.disabled = on);
   if (!on && /…$|segundos/.test($('toast').textContent)) $('toast').hidden = true;
 };
 async function fetchArea(s, w, n, e, kinds) {
@@ -139,19 +139,28 @@ way["highway"~"^(residential|living_street)$"];out ids center qt;
 }
 // Portugal já vem analisado; fora dele, ou se o arquivo não carregar, a análise é feita na hora
 const catalog = fetch('portugal.json').then(r => r.ok ? r.json() : Promise.reject()).then(Catalog.load).catch(() => {});
+// Roadtrips e, para as estradas famosas, fotos com licença livre e vídeos. Sem eles o resto funciona
+const load = f => fetch(f).then(r => r.ok ? r.json() : Promise.reject()).catch(() => null);
+const journeys = load('roadtrips.json').then(d => {
+  trips = (d?.trips || []).map(({ line, ...r }) => ({ ...r, pts: Catalog.decode(line) }));
+  const kept = store.get('saved', []); if (kept.some(x => x.trip && !x.pts)) saved = kept.map(x => x.trip ? trips.find(t => t.trip === x.trip) : x).filter(Boolean);
+});
+let media = {};
+const spice = load('media.json').then(d => { media = d || {}; });
+const keyOf = r => r.trip || `${r.pts[0][0].toFixed(4)},${r.pts[0][1].toFixed(4)},${Math.round(r.len)}`, extra = r => !r.loop && media[keyOf(r)] || {};
 const ROADS = 'primary|secondary|tertiary|unclassified';
 const around = (p, r) => { const dy = r / 111.2, dx = dy / Math.cos(p[0] * Math.PI / 180); return [p[0] - dy, p[1] - dx, p[0] + dy, p[1] + dx]; };
 const NONE = 'Nenhuma estrada boa nessa área. Aumente a distância ou leve o mapa até uma zona de serra.';
 async function searchNear(p) {
   await catalog;
-  const km = +$('radius').value;
+  const km = radius;
   if (Catalog.covers(p)) {
     if (km) return run('Procurando estradas…', NONE, async () => Catalog.near(p, km).filter(r => Catalog.roadKm(toStart(r, p)) <= km));
     if (level === 'bar') sheet('half');
     center(p, 10); return roam();
   }
   await search(around(p, Math.min(km || 20, 20)));   // na hora, mais que isso é pesado demais
-  if ((km > 20 || !km) && roads.length && !roads[0].loop && !open && !showSaved && /nesta busca/.test($('status').textContent)) say(`${ranked(profile).length} estradas até 20 km, o limite da busca aqui`);
+  if ((km > 20 || !km) && roads.length && !roads[0].loop && !open && !showSaved && /^\d.*estradas?$/.test($('status').textContent)) say(`${ranked(profile).length} estradas até 20 km, o limite da busca aqui`);
 }
 const search = box => run('Procurando estradas…', 'Nenhuma estrada com curvas suficientes aqui. Leve o mapa até uma zona de serra e toque em Buscar nesta área.', async () => {
   const elements = await fetchArea(...box, ROADS);
@@ -205,22 +214,24 @@ const FIRST = { curvas: ['sinuosa', 'ritmo', 'intensa'], vista: ['mar', 'serra',
 let kinds = store.get('kinds', []).filter(k => KINDS[k]);
 // As que a pessoa filtrou vêm primeiro, depois as do foco escolhido
 const tagsOf = r => [...new Set([...kinds, ...FIRST[profile], ...Object.keys(KINDS)])].filter(k => KINDS[k][2](r) && !(k === 'agua' && KINDS.mar[2](r))).slice(0, 3).map(k => KINDS[k][0]);
-const tags = r => `<span class="tags">${[...r.loop ? ['Circuito'] : [], ...tagsOf(r)].slice(0, 3).map(t => `<span>${t}</span>`).join('')}</span>`;
+const daysOf = r => `${r.days.length} ${r.days.length > 1 ? 'dias' : 'dia'}`;
+const tags = r => `<span class="tags">${(r.trip ? ['Roadtrip', r.ring && 'Volta ao início'].filter(Boolean) : [...r.loop ? ['Circuito'] : [], ...tagsOf(r)]).slice(0, 3).map(t => `<span>${t}</span>`).join('')}</span>`;
 
 // ---------- lista ----------
-const PAGE = 20;
+const PAGE = 20, count = n => n === 1 ? '1 estrada' : `${n.toLocaleString('pt-BR')} estradas`;
 let limit = PAGE, sorted = {}, stars = store.get('stars', {});   // stars: avaliações da própria pessoa, neste aparelho
+const solo = r => r.loop || r.trip, grade = (r, p = profile) => r.trip ? 100 - r.rank : Core.score(r, p);   // roadtrip não tem nota: vale a ordem da lista
 const mine = r => r.loop ? 0 : stars[idOf(r)]?.n || 0;
 // Estrelas dos sites: quantos recomendam a estrada. Um vale 3, dois valem 4, três ou mais valem 5; sem citação, sem estrelas
 const fromSites = r => r.cites ? Math.min(5, 2 + r.cites.length) : 0;
-const minutesOf = r => r.loop ? r.minutes : Math.max(1, Math.round(r.len / 750 * (1 + .5 * r.urban)));   // 45 km/h, ou 30 dentro de povoação
+const minutesOf = r => solo(r) ? r.minutes : Math.max(1, Math.round(r.len / 750 * (1 + .5 * r.urban)));   // 45 km/h, ou 30 dentro de povoação
 const base = () => origin?.at || me;   // de onde se conta a distância
 // Ponta por onde se começa: a mais perto, como no link do Google Maps, ou a única possível em mão única
 const toStart = (r, p) => r.loop || r.oneway ? Core.dist(p, r.pts[0]) : Math.min(Core.dist(p, r.pts[0]), Core.dist(p, r.pts[r.pts.length - 1]));
 const byRoad = (m, a, b) => m < 6e5 && (mainland(a) && mainland(b) || m < 65000);   // entre ilhas e o continente não há estrada
 const about5 = n => n < 30 ? Math.max(1, Math.round(n)) : Math.round(n / 5) * 5;
 const SORTS = {   // [nome, valor, 1 = do menor para o maior]
-  nota: ['Melhor nota', r => Core.score(r, profile)],
+  nota: ['Melhor nota', r => grade(r)],
   perto: ['Mais perto de mim', r => r.loop || !base() ? 0 : toStart(r, base()), 1],
   estrelas: ['Mais estrelas', r => mine(r) || fromSites(r)],
   longo: ['Percurso mais longo', r => r.len],
@@ -233,11 +244,11 @@ const SORTS = {   // [nome, valor, 1 = do menor para o maior]
 let sort = SORTS[store.get('sort')] ? store.get('sort') : 'nota';
 function order(list, p, by = sort) {   // empates vão pela nota
   const [, value, up] = SORTS[by];
-  return list.map(r => [by === 'nota' ? 0 : value(r), Core.score(r, p), r]).sort((a, b) => (up ? a[0] - b[0] : b[0] - a[0]) || b[1] - a[1]).map(x => x[2]);
+  return list.map(r => [by === 'nota' ? 0 : value(r), grade(r, p), r]).sort((a, b) => (up ? a[0] - b[0] : b[0] - a[0]) || b[1] - a[1]).map(x => x[2]);
 }
 function ranked(p, by = sort) {   // da melhor para a pior; guardada, porque a lista do país tem quase 2 mil estradas
   const key = [p, kinds, by, base(), JSON.stringify(stars)].join('|');
-  if (sorted.roads !== roads || sorted.key !== key) sorted = { roads, key, list: order(roads.filter(r => r.loop || kinds.every(k => KINDS[k][2](r))), p, by) };
+  if (sorted.roads !== roads || sorted.key !== key) sorted = { roads, key, list: order(roads.filter(r => solo(r) || kinds.every(k => KINDS[k][2](r))), p, by) };
   return sorted.list;
 }
 // O mapa ocupa a tela toda: a parte livre é a que não está atrás do painel nem dos filtros
@@ -262,8 +273,42 @@ function grabMap() {   // a pessoa pegou o mapa no meio do voo: ele para onde es
   land(); moving = false; map._moveEnd(true); map.stop();
 }
 for (const e of ['pointerdown', 'wheel', 'keydown']) map.getContainer().addEventListener(e, grabMap, { capture: true, passive: true });
+// Zoom com um dedo, como no Google Maps: dois toques aproximam; no segundo, sem soltar, deslizar para baixo aproxima e para cima afasta
+{
+  const box = map.getContainer(); let tap = null, hold = null, frame = 0;
+  const spot = e => { const b = box.getBoundingClientRect(); return L.point(e.clientX - b.left, e.clientY - b.top); };
+  const around = z => map.unproject(map.project(hold.ll, z).subtract(hold.at.subtract(map.getSize().divideBy(2))), z);   // o ponto tocado fica parado
+  const paintZoom = () => { frame = 0; if (hold?.on) map._move(around(hold.z), hold.z, { pinch: true, round: false }, undefined); };
+  box.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') { map.doubleClickZoom.enable(); return; }
+    map.doubleClickZoom.disable();   // no toque, quem cuida é este bloco
+    if (!e.isPrimary) { drop(); return; }   // segundo dedo: é pinça
+    const p = spot(e), twice = tap && tap.up && e.timeStamp - tap.up < 320 && tap.p.distanceTo(p) < 44;
+    if (!twice || watch !== null) { tap = { p, t: e.timeStamp, free: !e.target.closest('.leaflet-marker-icon,a') }; return; }
+    tap = null; moving = false; map.stop(); map.dragging.disable();
+    hold = { id: e.pointerId, at: p, ll: map.containerPointToLatLng(p), y: e.clientY, z0: map.getZoom(), z: map.getZoom(), on: false };
+  }, true);
+  addEventListener('pointermove', e => {
+    if (tap && !tap.up && e.isPrimary && spot(e).distanceTo(tap.p) > 12) tap = null;   // arrastou: não era um toque
+    if (hold?.id !== e.pointerId) return;
+    const dy = e.clientY - hold.y; if (!hold.on && Math.abs(dy) < 6) return;
+    if (!hold.on) { hold.on = true; map._moveStart(true, false); }
+    hold.z = Math.max(map.getMinZoom(), Math.min(18, hold.z0 + dy / 90)); frame ||= requestAnimationFrame(paintZoom);
+  });
+  function drop() {   // assenta no nível inteiro mais próximo
+    if (!hold) return;
+    cancelAnimationFrame(frame); frame = 0; const h = hold, z = map._limitZoom(h.z), c = around(z); hold = null; map.dragging.enable();
+    if (h.on) { if (map.options.zoomAnimation && !still()) map._animateZoom(c, z, true, map.options.zoomSnap); else map._resetView(c, z); }
+    return h;
+  }
+  addEventListener('pointerup', e => {
+    if (tap && !tap.up && e.isPrimary) { if (tap.free && e.timeStamp - tap.t < 260) tap.up = e.timeStamp; else tap = null; }
+    if (hold?.id === e.pointerId) { const { on, ll } = drop(); if (!on) map.setZoomAround(ll, Math.min(18, Math.round(map.getZoom()) + 1)); }
+  });
+  addEventListener('pointercancel', e => { tap = null; if (hold?.id === e.pointerId) drop(); });
+}
 function frameTo(bounds, maxZoom, jump) {
-  const f = free(), snap = map.options.zoomSnap; if (open) map.options.zoomSnap = .05;   // uma estrada aberta preenche o espaço livre: o zoom para entre dois níveis
+  const f = free(), snap = map.options.zoomSnap; if (open || touring) map.options.zoomSnap = .05;   // uma estrada aberta preenche o espaço livre: o zoom para entre dois níveis
   const v = map._getBoundsCenterZoom(L.latLngBounds(bounds), { paddingTopLeft: L.point(f.l, f.t), paddingBottomRight: L.point(f.r, f.b), maxZoom });
   fly(v.center, v.zoom, { jump }); map.options.zoomSnap = snap;
 }
@@ -290,7 +335,7 @@ function gauge() {
   if (!open || !four || wide.matches) { peek = 0; d.style.removeProperty('--trim'); return was !== 0; }
   const px = n => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
   d.style.width = innerWidth + 'px'; d.style.setProperty('--trim', '0px');   // como se a folha já estivesse aberta, na largura toda
-  const need = 76 + four.offsetTop + four.offsetHeight - (four.offsetParent === d ? 0 : d.offsetTop) + 18 + Math.max(...[...$('cta').children].map(b => b.offsetHeight)) + 24 + px('--sb');
+  const need = 76 + four.offsetTop + four.offsetHeight - (four.offsetParent === d ? 0 : d.offsetTop) + 18 + Math.max(...[...$('cta').children].map(b => b.offsetHeight)) + 24 + Math.min(9, px('--sb') * .27);
   const room = innerHeight - px('--safe') - 170, trim = Math.max(0, Math.min(d.firstChild.offsetHeight - 56, need - room));
   d.style.width = ''; d.style.setProperty('--trim', trim + 'px');
   peek = Math.round(Math.min(need - trim, innerHeight - px('--safe') - 24));
@@ -382,10 +427,10 @@ $('body').addEventListener('wheel', e => { if (!wide.matches && level === 'half'
 
 let pinned = null;   // estrada escolhida na busca: aparece mesmo fora das 10 melhores
 const shown = () => showSaved ? order(saved, profile) : pinned ? [pinned, ...ranked(profile).filter(r => idOf(r) !== idOf(pinned)).slice(0, limit)] : ranked(profile).slice(0, limit);
-const place = r => r.loop ? r.name : r.nick || stretch(r);
+const place = r => solo(r) ? r.name : r.nick || stretch(r);
 const stretch = r => r.from && r.to && r.from !== r.to ? `${r.from} a ${r.to}` : r.from || r.to ? `Perto de ${r.from || r.to}` : r.name || 'Estrada sem nome';
-const plate = r => !r.loop && r.name && place(r) !== r.name ? `<span class="plate">${esc(r.name)}</span>` : '';
-const about = r => r.nick || r.fame ? `<span class="fame">${esc([r.nick && stretch(r), r.fame].filter(Boolean).join('. '))}</span>` : '';
+const plate = r => r.trip ? (r.ref ? `<span class="plate">${esc(r.ref)}</span>` : '') : !r.loop && r.name && place(r) !== r.name ? `<span class="plate">${esc(r.name)}</span>` : '';
+const about = r => r.nick || r.fame ? `<span class="fame">${esc([!r.trip && r.nick && stretch(r), r.fame].filter(Boolean).join('. '))}</span>` : '';
 const row = n => `<span class="row" aria-hidden="true">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>`;
 function rating(r) {
   const n = fromSites(r), m = mine(r);
@@ -407,22 +452,26 @@ function outline(r, f) {   // a silhueta da estrada; f marca um ponto dela, de 0
 function report() {
   const list = shown();
   if (open) tell('');
-  else if (showSaved) tell(list.length ? 'Suas rotas salvas neste aparelho' : 'Abra uma rota e toque no coração para guardá-la aqui.');
+  else if (showSaved) tell(list.length ? `${list.length} ${list.length > 1 ? 'rotas salvas' : 'rota salva'}` : 'Abra uma rota e toque no coração para guardá-la aqui.');
+  else if (touring && list.length) tell(`${list.length} roadtrips`);
   else if (list[0]?.loop) tell(`${list.length > 1 ? list.length + ' circuitos' : 'Um circuito'} para cerca de ${list[0].asked} h, ${list[0].travel ? 'já contando a ida e a volta' : 'saindo e voltando ao mesmo ponto'}. Tempo estimado, sem trânsito.`);
   else if (!list.length && roads.length) tell('Nenhuma rota com esses tipos aqui. Tire um tipo ou afaste o mapa.');
-  else if (roaming && list.length && !pinned) { const n = ranked(profile).length; tell(n > 1 ? `${n} estradas nesta parte do mapa` : 'Uma estrada nesta parte do mapa'); }
+  else if (roaming && list.length && !pinned) { const n = ranked(profile).length; tell(count(n)); }
   else if (roaming && !list.length) tell('Nenhuma estrada boa nesta parte do mapa. Afaste ou leve o mapa para outra zona.');
-  else if (list.length) tell(pinned && list.length > 1 ? `${place(pinned)} e outras ao redor` : list.length > 1 ? `${ranked(profile).length} estradas nesta busca` : 'Uma estrada boa nesta busca. Nota de 0 a 100.');
+  else if (list.length) tell(pinned && list.length > 1 ? `${place(pinned)} e outras ao redor` : count(ranked(profile).length));
   else tell('Busque um lugar, comece pela sua posição ou leve o mapa até uma zona de serra.');
   $('near').hidden = list.length > 0 || roads.length > 0 || showSaved || !!open;
   $('all').hidden = !(roaming && Catalog.size && !list.length && !showSaved && !open);
   if (!$('all').hidden) $('near').hidden = true;
   $('order').hidden = !!open || list.length < 2;
-  const text = sort === 'perto' && origin?.at ? 'Mais perto do lugar buscado' : SORTS[sort][0];
-  $('order').querySelector('span').textContent = text; $('sort').value = sort;
+  const text = nameOf(sort);
+  $('order').querySelector('span').textContent = text;
   const rest = showSaved ? 0 : ranked(profile).length - limit;
   $('more').hidden = !!open || rest <= 0; $('more').textContent = `Mostrar mais ${Math.min(rest, PAGE)}`;
 }
+const thou = n => n.toLocaleString('pt-BR').replace(/^(\d)(\d{3})$/, '$1.$2');
+const badge = r => r.trip ? r.short : Core.score(r, profile);
+const medal = r => r.trip ? `<span class="score" aria-label="${daysOf(r)}">${r.days.length}<small>${r.days.length > 1 ? 'dias' : 'dia'}</small></span>` : `<span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span>`;
 // Imagem aérea do trecho mais sinuoso, com a silhueta no canto. Fotos de rua quase não existem nestas estradas.
 const bends = new WeakMap(), seconds = new WeakMap();   // seconds: o segundo trecho mais sinuoso, longe do primeiro
 function bend(r) {
@@ -443,12 +492,15 @@ function shots(r) {
   const p = Core.resample(r.pts, 50), last = p.length - 1, near = c => p.reduce((b, q, i) => Core.dist(q, c) < Core.dist(p[b], c) ? i : b, 0), list = [];
   const wide = c => mainland(c) ? 560 : 3600;
   const add = (i, text, c = p[i]) => {
-    c = [c[0], c[1]]; if (list.some(v => Core.dist(v.c, c) < (mainland(c) ? 340 : 1000))) return;   // nada de fotos repetidas
+    c = [c[0], c[1]]; if (list.some(v => !v.real && Core.dist(v.c, c) < (mainland(c) ? 340 : 1000))) return;   // nada de fotos repetidas
     const w = wide(c), url = (a, b, m, sharp = mainland(c)) => sharp ? wms(c, a, b, m) : eox(c, a, b, m);
     list.push({ c, text, map: outline(r, i / last), credit: mainland(c) ? `Foto aérea: ${AERIAL}` : `Imagem de satélite: ${SENTINEL}`,
-      thumb: list.length ? url(480, 360, w) : mainland(c) ? fine(r) : coarse(r), backup: eox(c, 800, 800, 3600),
+      thumb: list.some(v => !v.real) ? url(480, 360, w) : mainland(c) ? fine(r) : coarse(r), backup: eox(c, 800, 800, 3600),
       big: (vw, vh) => { const k = Math.min(devicePixelRatio * 1.5, 2600 / Math.max(vw, vh)), m = w * .9 * Math.max(1, vw / vh); return url(Math.round(vw * k), Math.round(vh * k), m); } });
   };
+  for (const v of extra(r).photos || []) list.push({ real: true, c: v.at || bend(r), text: esc(v.text), map: outline(r, near(v.at || bend(r)) / last), thumb: v.thumb, backup: v.thumb, big: () => v.big,
+    credit: `Foto: <a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.by)}</a>, ${v.lic}` });
+  if (r.trip && list.length > 2) { albums.set(r, list); return list; }
   const c = bend(r); add(near(c), r.look ? 'Junto ao mar' : 'Trecho mais sinuoso', c);
   const h = r.profile, hi = h && Math.max(...h);
   if (h && hi - Math.min(...h) >= 60) add(Math.round(h.indexOf(hi) / (h.length - 1) * last), `Ponto mais alto, a ${hi} m`);
@@ -472,7 +524,8 @@ function aerial(r, wide) {
 const mainland = ([a, b]) => a > 36.9 && a < 42.2 && b > -9.6 && b < -6.15;
 const fine = r => `${DGT}?service=WMS&version=1.3.0&request=GetMap&layers=Ortos2018-RGB&styles=&crs=EPSG:3857&bbox=${aerial(r, 560)}&width=800&height=360&format=image/jpeg`;
 const coarse = r => `https://tiles.maps.eox.at/wms?service=WMS&version=1.1.1&request=GetMap&layers=s2cloudless_3857&styles=&srs=EPSG:3857&bbox=${aerial(r, 3600)}&width=800&height=360&format=image/jpeg`;
-const photo = r => `<span class="photo"><img crossorigin="anonymous" loading="lazy" alt="" width="800" height="360" src="${esc(mainland(bend(r)) ? fine(r) : coarse(r))}"><span class="mini">${outline(r)}</span>${tags(r)}</span>`;
+const cover = r => extra(r).photos?.[0].thumb || (mainland(bend(r)) ? fine(r) : coarse(r));
+const photo = r => `<span class="photo"><img crossorigin="anonymous" loading="lazy" alt="" width="800" height="360" src="${esc(cover(r))}"><span class="mini">${outline(r)}</span>${tags(r)}</span>`;
 const ready = new Set();   // fotos já carregadas: voltam sem piscar
 const watchPhoto = (el, r) => watchShot(el.querySelector('.photo img'), coarse(r));
 function watchShot(img, spare) {
@@ -500,10 +553,10 @@ function render() {
   items = list.map(r => {
     const pts = latlng(r), li = document.createElement('li');
     const back = L.polyline(pts, { className: 'case', interactive: mouse, smoothFactor: .4 }).addTo(layers), line = L.polyline(pts, { className: 'line', smoothFactor: .4 }).addTo(layers);
-    const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).addTo(layers);
-    const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), `${km(r.len)} km`, !r.loop && '~' + duration(minutesOf(r)), r.away >= 1000 && base() && (m => byRoad(m, base(), r.pts[0]) ? `a ~${Math.round(Catalog.roadKm(m))} km` : `a ${Math.round(m / 1000)} km em linha reta`)(toStart(r, base())), r.profile && `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
+    const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${badge(r)}</b>` }) }).addTo(layers);
+    const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), r.trip ? `${Math.round(r.len / 1000)} km` : `${km(r.len)} km`, !r.loop && (r.trip ? `~${Math.round(minutesOf(r) / 60)} h ao volante` : '~' + duration(minutesOf(r))), r.away >= 1000 && base() && (m => byRoad(m, base(), r.pts[0]) ? `a ~${Math.round(Catalog.roadKm(m))} km` : `a ${Math.round(m / 1000)} km em linha reta`)(toStart(r, base())), r.profile && r.trip ? `sobe ${thou(r.up)} m` : `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
     li.innerHTML = `<button class="road">${photo(r)}<span>${plate(r)}<span class="title">${esc(place(r))}</span>${about(r)}${rating(r)}<span class="facts">${facts}</span></span>
-      <span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span></button>`;
+      ${medal(r)}</button>`;
     watchPhoto(li, r);
     const it = { r, back, line, pill, li, row: li.firstChild };
     for (const l of [back, line, pill]) l.on('click', () => pick(r));
@@ -593,7 +646,7 @@ function pool() {   // no modo livre conta o país todo, para os números não m
   const key = roaming && !showSaved ? 'livre|' + kinds : null;
   if (key ? clusters.key !== key || clusters.size !== Catalog.size : clusters.roads !== roads || clusters.saved !== (showSaved && saved) || clusters.kinds !== kinds) {
     const list = key ? Catalog.all().filter(r => kinds.every(k => KINDS[k][2](r))) : showSaved ? saved : ranked(profile);
-    clusters = { key, size: Catalog.size, roads, kinds, saved: showSaved && saved, at: Cluster.build(list.filter(r => !r.loop)) };
+    clusters = { key, size: Catalog.size, roads, kinds, saved: showSaved && saved, at: Cluster.build(list.filter(r => !solo(r))) };
   }
   return clusters.at(aim ? aim.z : Math.round(map.getZoom()));
 }
@@ -607,7 +660,7 @@ function group() {
       if (!area.contains(c.at)) continue;
       const choose = () => { const own = ranked(profile).find(x => x.pts === r.pts) || r; pinned = own; pick(own); };
       const back = L.polyline(pts, { className: 'case', interactive: mouse, smoothFactor: .4 }).addTo(groups), line = L.polyline(pts, { className: 'line', smoothFactor: .4 }).on('click', choose).addTo(groups);
-      const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).on('click', choose).addTo(groups);
+      const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${badge(r)}</b>` }) }).on('click', choose).addTo(groups);
       const it = { r, back, line, pill }; back.on('click', choose); hover(it); extras.push(it);
     } else if (area.contains(c.at)) {
       const n = c.roads.length, size = n < 10 ? 36 : n < 50 ? 42 : n < 200 ? 48 : 54, text = `${n} rotas. Aproximar`;
@@ -615,7 +668,7 @@ function group() {
       bubbles.push({ at: c.at, size, el, roads: c.roads });
     }
   }
-  for (const it of items) it.grouped = !open && !it.r.loop && !alone.has(it.r.pts);
+  for (const it of items) it.grouped = !open && !solo(it.r) && !alone.has(it.r.pts);
 }
 function enter(c) {
   const f = free(), pad = { paddingTopLeft: [f.l + 20, f.t + 20], paddingBottomRight: [f.r + 20, f.b + 20] }, b = L.latLngBounds(c.roads.map(r => r.pts[r.pts.length >> 1].slice(0, 2)));
@@ -655,7 +708,7 @@ function mark(r) {
   if (!open) active = r;
   lit = null;
   for (const it of items) {
-    const on = it.r === active, away = it.grouped && !on;   // dentro de um grupo, só a escolhida aparece
+    const on = it.r === active, away = !!(it.grouped || open?.trip) && !on;   // dentro de um grupo, só a escolhida aparece
     for (const l of [it.back, it.line]) l._path?.classList.toggle('away', away);
     it.pill._icon?.classList.toggle('away', away || it.r === open);   // aberta, a nota já está no painel e a etiqueta cobriria curvas
     for (const l of [it.back, it.line]) { l._path?.classList.toggle('on', on); l._path?.classList.toggle('dim', !!open && !on); if (on) l.bringToFront(); }
@@ -693,56 +746,77 @@ function pick(r) {
 function closeDetail() {
   const it = items.find(i => i.r === open); open = null; ghost?.remove(); if (!wide.matches && prior && (level === 'full' || level === 'half' && prior === 'full')) level = prior; render();
   const row = items.find(i => i.r === it?.r)?.row;
-  row?.scrollIntoView({ block: 'center' }); row?.focus({ preventScroll: true, focusVisible: false });
+  if (row) { const b = $('body'), at = row.getBoundingClientRect(), box = b.getBoundingClientRect(); b.scrollTop = items[0].row === row ? 0 : b.scrollTop + at.top - box.top - Math.max(0, (sizeOf(level) - at.height) / 2); }   // só a lista rola: scrollIntoView empurraria também a folha, com busca e menu
+  row?.focus({ preventScroll: true, focusVisible: false });
   if (before && roaming) fly(...before);
   else if (shown().length) fit(shown());
+  const was = it?.r; clearTimeout(fade); fade = setTimeout(() => { if (!open && active === was) mark(null); }, 1600);   // mostra onde a pessoa estava e apaga
 }
+let fade;
 const curviness = x => x >= .8 ? 'Curvas quase sem parar' : x >= .5 ? 'Muitas curvas' : x >= .3 ? 'Curvas alternadas com retas' : 'Poucas curvas fechadas';
 let ghost = null;   // ponto do mapa que acompanha o gráfico de altitude
 function details(r) {
   // etiquetas: primeiro o que a estrada tem de bom, depois o que pede atenção
-  const good = [r.loop && 'Circuito', ...Object.keys(KINDS).filter(k => KINDS[k][2](r) && !(k === 'agua' && KINDS.mar[2](r))).map(k => k === 'larga' ? 'Estrada larga' : KINDS[k][0])].filter(Boolean), care = [];
-  if (!KINDS.sinuosa[2](r) && !KINDS.intensa[2](r)) good.push(curviness(r.ratio));
+  const good = r.trip ? [] : [r.loop && 'Circuito', ...Object.keys(KINDS).filter(k => KINDS[k][2](r) && !(k === 'agua' && KINDS.mar[2](r))).map(k => k === 'larga' ? 'Estrada larga' : KINDS[k][0])].filter(Boolean), care = [];
+  if (!r.trip && !KINDS.sinuosa[2](r) && !KINDS.intensa[2](r)) good.push(curviness(r.ratio));
   if (r.loop) good.push(`Sentido ${r.clockwise ? 'horário' : 'anti-horário'}`);
   const wide = r.wide ?? 1 - .8 * (r.narrow || 0);
-  if (wide < .4) care.push('Pode ser estreita');
+  if (!r.trip && wide < .4) care.push('Pode ser estreita');
   if (!r.loop && r.oneway) care.push('Tem mão única');
   if (r.repeated > .05) care.push(r.repeated > .45 ? 'Ida e volta pela mesma estrada' : `Repete ${Math.round(r.repeated * 100)}% do caminho`);
+  if (r.trip) { good.push('Roadtrip', ...r.ring ? ['Volta ao início'] : []); if (r.motorway > .05) care.push(`${Math.round(r.motorway * 100)}% em via rápida`); }
   if (r.known < .5) care.push('Piso não confirmado');
   if (r.urban > .1) care.push(`${Math.round(r.urban * 100)}% em povoação`);
   const d = document.createElement('div');
-  const four = [[r.loop ? duration(r.minutes) : '~' + duration(minutesOf(r)), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
+  const four = r.trip ? [['~' + Math.round(minutesOf(r) / 60) + ' h', 'Ao volante'], [Math.round(r.len / 1000) + ' km', 'Extensão'], [thou(r.up) + ' m', 'Subida'], [thou(r.top) + ' m', 'Ponto alto']] : [[r.loop ? duration(r.minutes) : '~' + duration(minutesOf(r)), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
   // o que os sites dizem abre o parágrafo, e a descrição medida continua dali
   const told = r.say || (r.fame ? r.fame + '.' : '');
-  const story = [r.loop ? esc(through(r)) + '.' : '', esc([told, Story.tell(r)].filter(Boolean).join(' ')),
+  const story = [r.loop ? esc(through(r)) + '.' : '', esc([told, r.trip ? r.note : Story.tell(r)].filter(Boolean).join(' ')),
     r.travel && (!me || origin?.at) ? `Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.` : ''].filter(Boolean).map(t => t.replace(/\.\.$/, '.'));
-  const views = shots(r), rise = chart(r);
+  const views = shots(r), rise = chart(r), warn = r.alert || extra(r).alert;
   d.innerHTML = `${bento(r, views)}
-    <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div><span class="score" aria-label="nota">${Core.score(r, profile)}</span><p class="reach">${reach(r)}</p></div>
+    <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div>${medal(r)}<p class="reach">${reach(r)}</p></div>
     <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${String(v).replace(/ ?([a-z]+)/g, ' <small>$1</small>')}</dd></div>`).join('')}</dl>
     ${story.length ? `<section class="story"><h2>Sobre a rota</h2>${story.map(t => `<p>${t}</p>`).join('')}</section>` : ''}
-    ${r.cites ? `<section class="sites"><h2>Recomendada por</h2>${row(fromSites(r))}<p>${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</p></section>` : ''}
+    ${warn ? `<p class="alert" role="note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span>${esc(warn[0])} <a href="${esc(warn[1])}" target="_blank" rel="noopener">Ver a notícia</a></span></p>` : ''}
+    ${r.trip ? stages(r) : ''}
+    ${films(r)}
+    ${r.cites ? `<section class="sites"><h2>Recomendada por</h2>${row(fromSites(r))}<p>${[...r.cites, ...(extra(r).more || []).filter(m => !r.cites.some(c => c[0] === m[0]))].map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</p></section>` : ''}
     <ul class="traits" aria-label="Características">${good.map(t => `<li>${esc(t)}</li>`).join('')}${care.map(t => `<li class="care"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span class="sr">Atenção: </span>${esc(t)}</li>`).join('')}</ul>
-    ${vector ? aloft(r) : ''}
+    ${flies(r) ? aloft(r) : ''}
     ${rise ? `<section><h2>Altitude</h2>${rise}</section>` : ''}
     ${r.loop ? '' : '<section class="rate" role="group" aria-label="Sua avaliação"></section>'}
     <section class="notes"><h2>Entenda os dados</h2><dl>${explain(r, views, story.length).map(([t, x]) => `<div><dt>${t}</dt><dd>${x}</dd></div>`).join('')}</dl></section>`;
   if (!r.loop) rate(d.querySelector('.rate'), r);
+  d.querySelectorAll('.film').forEach(b => { b.onclick = () => play(b); });
   d.querySelectorAll('.bento button').forEach((b, i, all) => { b.onclick = () => Gallery.open(views, i, n => all[Math.min(n, all.length - 1)]); if (i) watchShot(b.querySelector('img'), views[i].backup); });
-  if (vector) d.querySelector('.aloft .go').onclick = () => takeOff(r);
+  if (flies(r)) d.querySelector('.aloft .go').onclick = () => takeOff(r);
   d.querySelector('.reach').onclick = e => { if (e.target.closest('button')) locate(report); };
   watchPhoto(d, r);
   explore(d, r);
   return d.children;
 }
+const flies = r => vector && !r.trip;   // centenas de quilômetros não cabem num sobrevoo
+// Etapas de uma roadtrip: um dia por linha, cada um com seu trajeto no Google Maps
+const stages = r => `<section class="stages"><h2>Etapas</h2><ol>${r.days.map((d, i) => `<li><div><b>Dia ${i + 1}</b><span>${Math.round(d.len / 1000)} km<i> · </i>~${duration(about5(d.minutes))}</span></div><p>${d.stops.map(esc).join(' <i>→</i> ')}</p><a target="_blank" rel="noopener" href="${dayLink(r, i)}" aria-label="Abrir o dia ${i + 1} no Google Maps">Abrir no Google Maps</a></li>`).join('')}</ol></section>`;
+// Vídeos: só a capa até a pessoa tocar; aí entra o tocador do YouTube
+function films(r) {
+  const list = extra(r).videos;
+  return list?.length ? `<section class="films"><h2>${list.length > 1 ? 'Vídeos' : 'Vídeo'}</h2><div class="reel">${list.map(v => `<div class="film-box"><button class="film" data-id="${v.id}" aria-label="Ver o vídeo: ${esc(v.title)}"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${v.id}/hqdefault.jpg"><span>${glyph('play')}</span></button><p>${esc(v.title)}</p><small>${esc(v.by)}, no <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">YouTube</a></small></div>`).join('')}</div></section>` : '';
+}
+function play(b) {
+  flight?.pause(); document.querySelectorAll('.film-box iframe').forEach(f => f.remove());   // um por vez
+  b.insertAdjacentHTML('afterend', `<iframe src="https://www.youtube-nocookie.com/embed/${b.dataset.id}?autoplay=1&playsinline=1&rel=0" title="${esc(b.getAttribute('aria-label'))}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`);
+}
 // O que é a nota, de onde vêm as imagens e quem escreveu a descrição, em palavras simples
 function explain(r, views, told) {
   const [name, most] = { equilibrio: ['Equilíbrio', 'curvas e vista pesam mais'], curvas: ['Mais curvas', 'as curvas pesam mais'], vista: ['Mais vista', 'a vista pesa quase metade'] }[profile];
-  const air = views.some(v => mainland(v.c)), space = views.some(v => !mainland(v.c));
+  const air = views.some(v => !v.real && mainland(v.c)), space = views.some(v => !v.real && !mainland(v.c)), real = views.some(v => v.real);
   return [
-    ['Nota', `Vai de 0 a 100 e junta curvas, ritmo, extensão, desnível, vista e largura da estrada. No filtro ${name}, ${most}. Trechos em povoação tiram pontos.`],
-    ['Imagens', [air && 'Fotos aéreas de 2018, da <a href="https://www.dgterritorio.gov.pt" target="_blank" rel="noopener">Direção-Geral do Território</a>.', space && `Imagens de satélite, com menos detalhe: ${SENTINEL}.`, 'A estrada pode ter mudado desde então.'].filter(Boolean).join(' ')],
-    told && ['Descrição', `${r.fame ? 'A primeira frase vem de sites que falam da estrada. O resto foi escrito' : 'Escrita'} automaticamente a partir das medidas da estrada, do mapa e do relevo. Não é o relato de quem passou por lá.`],
+    r.trip ? ['Trajeto', `Calculado de parada em parada, evitando autoestradas, com os nomes que os sites citam. O tempo é só de volante e não conta trânsito.${r.official ? ` As fontes falam em ${r.official} km; aqui a conta deu ${Math.round(r.len / 1000)} km.` : ''} O Google Maps pode escolher outro caminho entre as paradas.`]
+    : ['Nota', `Vai de 0 a 100 e junta curvas, ritmo, extensão, desnível, vista e largura da estrada. No filtro ${name}, ${most}. Trechos em povoação tiram pontos.`],
+    ['Imagens', [real && 'As fotos feitas no chão são de autores que liberaram o uso; toque nelas para ver o nome e a licença.', air && 'Fotos aéreas de 2018, da <a href="https://www.dgterritorio.gov.pt" target="_blank" rel="noopener">Direção-Geral do Território</a>.', space && `Imagens de satélite, com menos detalhe: ${SENTINEL}.`, (air || space) && 'A estrada pode ter mudado desde então.'].filter(Boolean).join(' ')],
+    told && !r.trip && ['Descrição', `${r.fame ? 'A primeira frase vem de sites que falam da estrada. O resto foi escrito' : 'Escrita'} automaticamente a partir das medidas da estrada, do mapa e do relevo. Não é o relato de quem passou por lá.`],
     r.url && !r.cites && ['Nome e fama', `Segundo <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>.`],
   ].filter(Boolean);
 }
@@ -814,12 +888,12 @@ function frame() {
   if (!r) return;
   const on = saved.some(x => idOf(x) === idOf(r)); $('save').setAttribute('aria-pressed', on);
   $('save').title = 'Salvar'; $('save').setAttribute('aria-label', 'Salvar');
-  $('cta').innerHTML = mapsUrls(r).map((u, i, all) => `<a class="btn primary" target="_blank" rel="noopener" href="${u}">${all.length > 1 ? `Google Maps, parte ${i + 1} de ${all.length}` : r.loop ? 'Dirigir com o Google Maps' : 'Ir até lá com o Google Maps'}</a>`).join('');
+  $('cta').innerHTML = mapsUrls(r).map((u, i, all) => `<a class="btn primary" target="_blank" rel="noopener" href="${u}">${all.length > 1 ? `Google Maps, parte ${i + 1} de ${all.length}` : r.trip ? 'Dirigir o dia 1 no Google Maps' : r.loop ? 'Dirigir com o Google Maps' : 'Ir até lá com o Google Maps'}</a>`).join('');
 }
 $('back').onclick = () => closeDetail();
 $('save').onclick = () => {
   const r = open, on = saved.some(x => idOf(x) === idOf(r)), next = on ? saved.filter(x => idOf(x) !== idOf(r)) : [r, ...saved];
-  if (!store.set('saved', next)) return toast('Não há espaço para salvar neste aparelho.');
+  if (!store.set('saved', next.map(x => x.trip ? { trip: x.trip } : x))) return toast('Não há espaço para salvar neste aparelho.');
   saved = next; toast(on ? 'Removida das salvas' : 'Salva neste aparelho');
   if (showSaved && on) return closeDetail();
   frame();
@@ -829,15 +903,18 @@ $('gpx').onclick = () => gpx(open);
 $('share').onclick = async () => {
   const r = open, known = Catalog.all().some(x => x.pts === r.pts || idOf(x) === idOf(r)), s = r.pts[0];
   // só as estradas do catálogo podem ser reabertas pelo endereço; as outras vão como trajeto do Google Maps
-  const url = known ? `${location.origin}${location.pathname}?rota=${s[0].toFixed(4)},${s[1].toFixed(4)},${Math.round(r.len)}` : mapsUrls(r)[0];
-  const title = `${place(r)}: ${km(r.len)} km, nota ${Core.score(r, profile)} no Curvas`;
+  const url = r.trip ? `${location.origin}${location.pathname}?viagem=${r.trip}` : known ? `${location.origin}${location.pathname}?rota=${s[0].toFixed(4)},${s[1].toFixed(4)},${Math.round(r.len)}` : mapsUrls(r)[0];
+  const title = `${place(r)}: ${km(r.len)} km, ${r.trip ? daysOf(r) : 'nota ' + Core.score(r, profile)} no Curvas`;
   if (navigator.share) { try { await navigator.share({ title, text: title, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   try { await navigator.clipboard.writeText(`${title}\n${url}`); toast('Link copiado'); } catch { toast('Não foi possível compartilhar aqui.'); }
 };
 let fading;
 function toast(t, ms = 2600) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(fading); fading = setTimeout(() => { $('toast').hidden = true; }, ms); }
+$('panel').addEventListener('scroll', () => { $('panel').scrollTop = 0; });   // a folha nunca rola por dentro: deslocaria busca e menu
 $('body').addEventListener('scroll', () => $('panel').classList.toggle('scrolled', $('body').scrollTop > 4), { passive: true });
 function linked() {   // ?rota=lat,lon,metros: estrada que alguém compartilhou
+  const trip = trips.find(t => t.trip === new URLSearchParams(location.search).get('viagem'));
+  if (trip) { history.replaceState(null, '', location.pathname + (fake ? `?pos=${fake}` : '')); setMode('trip'); pick(trip); return true; }
   const [a, b, m] = new URLSearchParams(location.search).get('rota')?.split(',').map(Number) || [];
   if (![a, b, m].every(Number.isFinite)) return false;
   const off = r => Core.dist(r.pts[0], [a, b]) + Math.abs(r.len - m) / 4, r = Catalog.all().reduce((x, y) => x && off(x) <= off(y) ? x : y, null);
@@ -916,7 +993,13 @@ const duration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? '
 const coord = p => p.slice(0, 2).map(x => x.toFixed(6)).join(',');
 const mapsLink = (stops, end) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + coord(end) +
   (stops.length ? '&waypoints=' + encodeURIComponent(stops.map(coord).join('|')) : '');
+// Um dia de roadtrip: as paradas do dia e, entre elas, pontos do traçado, para o Google seguir a mesma estrada
+function dayLink(r, i) {
+  const d = r.days[i], pts = r.pts.slice(d.from, d.to + 1), line = Core.resample(pts, 200), n = 9;
+  return mapsLink(Array.from({ length: n }, (_, k) => line[Math.round(k / n * (line.length - 1))]), line[line.length - 1]);
+}
 function mapsUrls(r) {
+  if (r.trip) return [dayLink(r, 0)];
   if (r.loop) {
     const all = [...r.nav.stops, r.nav.end], out = [];
     for (let i = 0; i < all.length; i += 10) { const part = all.slice(i, i + 10); out.push(mapsLink(part.slice(0, -1), part[part.length - 1])); }
@@ -957,18 +1040,38 @@ const gps = fake?.length === 2 && fake.every(isFinite) ? {
   getCurrentPosition: ok => ok({ coords: { latitude: fake[0], longitude: fake[1] } }),
   watchPosition: ok => { gps.getCurrentPosition(ok); return 0; }, clearWatch() {},
 } : isSecureContext && navigator.geolocation;
-function locate(then) {
-  if (!gps) return geoError();
+function locate(then, fail) {
+  if (!gps) { fail?.(); return geoError(); }
   say('Procurando sua posição…'); busy(true);
   gps.getCurrentPosition(p => {
     busy(false); showMe(p); then(me);
-  }, e => { busy(false); geoError(e); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  }, e => { busy(false); geoError(e); fail?.(); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
 }
 // ---------- filtros e busca ----------
-let origin = null, hours = 0;   // de onde partiu a última busca: a posição { me }, um lugar { at } ou uma área do mapa { box, c }
+let touring = false;   // no modo Roadtrips a lista são as viagens, não o que está no mapa
+let origin = null, hours = 0, radius = store.get('distance', 0);   // de onde partiu a última busca: a posição { me }, um lugar { at } ou uma área do mapa { box, c }
+// Roadtrips: percursos de vários dias, já traçados (roadtrips.json, feito por backend/viagens.py)
+let trips = [];
+const TRIPSORT = ['nota', 'perto', 'longo', 'curto', 'desnivel'], nameOf = k => k === 'nota' && touring && !showSaved ? 'Mais conhecidas' : k === 'perto' && origin?.at ? 'Mais perto do lugar buscado' : SORTS[k][0];
+function tour(list = trips) {
+  roads = list; roaming = false; active = open = pinned = null; showSaved = false; limit = PAGE; $('here').hidden = true;
+  if (!TRIPSORT.includes(sort)) sort = 'nota';
+  labels(); ring(); render(); $('body').scrollTop = 0; sheet('half');
+  if (trips.length) fit(trips); else say('Não consegui carregar as roadtrips. Verifique a internet e abra o app de novo.');
+}
+function setMode(v) {
+  const from = touring || roads[0]?.loop; touring = v === 'trip'; hours = touring ? 0 : v; labels(); ring();
+  if (touring) return tour();
+  if (hours) return go();
+  if (!from) return;
+  sort = SORTS[store.get('sort')] ? store.get('sort') : 'nota';
+  if (canRoam()) { roads = []; return roam(); }
+  if (radius) return go();
+  roads = []; whole(); if (canRoam()) roam(); else render();
+}
 // Busca livre: sem limite de distância, dentro do catálogo, a lista é o que está visível no mapa
 let roaming = false;
-const canRoam = () => !hours && !+$('radius').value && !showSaved && watch === null && Catalog.touches(...visible().box);
+const canRoam = () => !hours && !touring && !radius && !showSaved && watch === null && Catalog.touches(...visible().box);
 function roam() {
   const from = origin?.at || me;
   roads = Catalog.within(...visible().box).map(r => from ? { ...r, away: Catalog.away(r, from) } : r);
@@ -989,7 +1092,7 @@ map.on('moveend', () => {
 });
 map.on('moveend', () => { if (!aim) moving = false; });   // por último: os de cima ainda precisam saber quem moveu
 function go() {
-  roaming = false;
+  roaming = false; if (touring) return tour();
   if (!origin && canRoam()) return roam();
   if (origin?.at) return hours ? circle(origin.at, hours) : searchNear(origin.at);
   if (origin?.box) return hours ? circle(origin.c, hours) : inArea(origin);
@@ -1004,14 +1107,9 @@ async function inArea({ box: [s, w, n, e], c }) {
   const dy = Math.max(10 / 111.2, (n - s) / 2), dx = Math.max(10 / 111.2 / Math.cos(c[0] * Math.PI / 180), (e - w) / 2);
   search([c[0] - dy, c[1] - dx, c[0] + dy, c[1] + dx]);
 }
-const labels = () => {
-  document.querySelectorAll('#filters select').forEach(s => s.previousElementSibling.textContent = s.selectedOptions[0].text);
-  $('kinds').firstChild.textContent = kinds.length > 1 ? `${kinds.length} tipos` : kinds.length ? KINDS[kinds[0]][0] : 'Tipo'; $('kinds').classList.toggle('set', kinds.length > 0); $('kinds').hidden = hours > 0;
-  $('hours').parentNode.classList.toggle('set', hours > 0); $('radius').parentNode.hidden = hours > 0;
-};
 $('me').onclick = () => locate(p => { center(p, canRoam() ? 11 : 13); if (canRoam()) roam(); else { $('here').hidden = false; report(); } });
 $('near').onclick = () => { forget(); origin = { me: true }; go(); };
-$('here').onclick = () => { forget(); origin = visible(); go(); };
+$('here').onclick = () => { forget(); if (radius) { radius = 0; store.set('distance', 0); labels(); ring(); } origin = visible(); go(); };
 $('zin').onclick = () => { grabMap(); map.zoomIn(); }; $('zout').onclick = () => { grabMap(); map.zoomOut(); };
 const center = (p, zoom, jump) => frameTo([p, p], zoom, jump);
 
@@ -1035,9 +1133,11 @@ function suggest(list) {
 const NEAR = { title: 'Perto de mim', sub: 'Usar minha posição', run: () => { forget(); origin = { me: true }; go(); } };
 function known(text) {
   const t = plainText(text), s = alike(text), seen = new Set(), rank = r => Core.score(r, profile) + (r.nick ? 40 : r.fame ? 20 : 0);   // as famosas primeiro
-  return [...Catalog.all(), ...roads, ...saved].filter(r => !r.loop && (r.name || r.from) && (REF.test(text) ? alike(r.name) === s || (r.also || '').split(', ').some(x => alike(x) === s) : text.length > 2 && plainText([r.name, r.nick, r.from, r.to, r.fame, r.also].join(' ')).includes(t)) && !seen.has(idOf(r)) && seen.add(idOf(r)))
+  const ways = trips.filter(r => REF.test(text) ? r.ref?.split(/ e /).some(x => alike(x) === s) : text.length > 2 && plainText([r.name, r.ref, r.fame, r.also, ...r.days.flatMap(d => d.stops)].join(' ')).includes(t))
+    .sort((a, b) => (REF.test(text) ? / e /.test(a.ref) - / e /.test(b.ref) : plainText(b.name).includes(t) - plainText(a.name).includes(t)) || a.rank - b.rank).slice(0, 2).map(r => ({ title: r.name, sub: `Roadtrip de ${daysOf(r)}, ${Math.round(r.len / 1000)} km`, run: () => { forget(); setMode('trip'); pick(r); } }));
+  return [...ways, ...[...Catalog.all(), ...roads, ...saved].filter(r => !solo(r) && (r.name || r.from) && (REF.test(text) ? alike(r.name) === s || (r.also || '').split(', ').some(x => alike(x) === s) : text.length > 2 && plainText([r.name, r.nick, r.from, r.to, r.fame, r.also].join(' ')).includes(t)) && !seen.has(idOf(r)) && seen.add(idOf(r)))
     .sort((a, b) => rank(b) - rank(a)).slice(0, 4)
-    .map(r => ({ title: r.nick || r.name || place(r), sub: r.nick ? [r.name !== r.nick && r.name, stretch(r)].filter(Boolean).join(', ') : r.name ? place(r) : '', run: () => goTo(r.pts[r.pts.length >> 1].slice(0, 2), r.nick || r.name || place(r), r) }));
+    .map(r => ({ title: r.nick || r.name || place(r), sub: r.nick ? [r.name !== r.nick && r.name, stretch(r)].filter(Boolean).join(', ') : r.name ? place(r) : '', run: () => goTo(r.pts[r.pts.length >> 1].slice(0, 2), r.nick || r.name || place(r), r) }))];
 }
 async function places(text) {
   const c = map.getCenter(), r = await fetch(`https://photon.komoot.io/api/?limit=8&lat=${c.lat.toFixed(2)}&lon=${c.lng.toFixed(2)}&q=${encodeURIComponent(text)}`, { signal: AbortSignal.timeout(8000) });
@@ -1063,6 +1163,7 @@ async function byNumber(text) {
   } catch (err) { busy(false); say(err.message); }
 }
 async function goTo(at, label, road) {
+  if (touring) { touring = false; labels(); }
   forget(); q.value = label; $('clear').hidden = false; origin = { at };
   pin = L.marker(at, { keyboard: false, interactive: false, icon: L.divIcon({ className: 'pin', html: '<svg viewBox="0 0 24 32"><path d="M12 31S2 19 2 11.500a10 10 0 0 1 20 0C22 19 12 31 12 31Z"/><circle cx="12" cy="11.500" r="3.500"/></svg>', iconSize: [30, 40], iconAnchor: [15, 39] }) }).addTo(map);
   roads = []; active = open = pinned = null; showSaved = false; render();   // a lista de outro lugar não fica na tela se a busca falhar
@@ -1107,25 +1208,6 @@ $('find').onclick = e => { if (document.activeElement !== q && !e.target.closest
 $('find').onsubmit = e => { e.preventDefault(); const h = hits[Math.max(0, spot)]; if (h) choose(h); };
 $('clear').onpointerdown = e => e.preventDefault();
 $('clear').onclick = () => { if (seek && !q.value) return q.blur(); forget(); $('clear').hidden = !seek; q.focus(); suggest([NEAR]); };
-$('profile').value = profile;
-$('profile').onchange = e => { profile = e.target.value; store.set('tab', profile); labels(); limit = PAGE; render(); if (!open && !roaming && shown().length) fit(shown()); };
-$('radius').value = store.get('distance', 0);
-$('radius').onchange = e => {
-  store.set('distance', +e.target.value); labels();
-  if (!Catalog.size) return;
-  if (canRoam()) { roaming = false; return roam(); }
-  if (!origin?.at) origin = { me: true };   // distância é sempre a partir do lugar buscado ou de onde a pessoa está
-  go();
-};
-$('hours').onchange = e => { hours = +e.target.value; labels(); if (hours || roads[0]?.loop) go(); };
-$('sort').innerHTML = Object.entries(SORTS).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
-$('sort').value = sort;
-$('sort').onchange = e => {
-  const was = sort, apply = k => { sort = k; store.set('sort', k); limit = PAGE; pinned = active = null; render(); $('body').scrollTop = 0; };
-  if (e.target.value !== 'perto' || base()) return apply(e.target.value);
-  $('sort').value = was;   // sem posição não há o que medir: pede a localização primeiro
-  locate(() => { if (roaming) roam(); apply('perto'); });
-};
 $('more').onclick = () => { limit += PAGE; render(); };
 let wander = null;   // onde o mapa estava antes de abrir as salvas
 function visit(on) {
@@ -1139,20 +1221,126 @@ function visit(on) {
 }
 $('explore').onclick = () => visit(false);
 $('saved').onclick = () => visit(wide.matches ? !showSaved : true);
+// ---------- filtros: cada um abre uma gaveta (embaixo, no celular; junto ao botão, no computador) ----------
+const drawer = $('drawer'), stuff = drawer.querySelector('.stuff');
+const modeOf = () => touring ? 'trip' : hours;
+const PICK = {
+  mode: { title: 'O que você quer dirigir', now: modeOf, set: setMode, list: [[0, 'Estradas', 'Trechos bons de dirigir, de 3 km para cima'], ['trip', 'Roadtrips', 'Viagens famosas, de 1 a 6 dias'],
+    ...[1, 2, 3, 4].map(n => [n, `Circuito de ${n} h`, 'Sai e volta ao mesmo lugar'])] },
+  profile: { title: 'O que pesa mais na nota', now: () => profile, list: [['equilibrio', 'Equilíbrio', 'Curvas e vista com pesos parecidos'], ['curvas', 'Mais curvas', 'Para quem quer dirigir'], ['vista', 'Mais vista', 'Serra, rio e mar contam mais']],
+    set(v) { profile = v; store.set('tab', v); limit = PAGE; labels(); render(); if (!open && !roaming && shown().length) fit(shown()); } },
+  sort: { title: 'Ordenar por', now: () => sort, list: () => Object.entries(SORTS).filter(([k]) => !touring || showSaved || TRIPSORT.includes(k)).map(([k, [name]]) => [k, nameOf(k)]),
+    set(v) {
+      const apply = () => { sort = v; store.set('sort', v); limit = PAGE; pinned = active = null; render(); $('body').scrollTop = 0; };
+      if (v !== 'perto' || base()) return apply();
+      locate(() => { if (roaming) roam(); apply(); });   // sem posição não há o que medir: pede a localização primeiro
+    } },
+  kinds: { title: 'Mostrar só rotas com', draw: drawKinds },
+  radius: { title: 'Distância até o início', draw: drawRadius },
+};
+const chip = k => document.querySelector(`[data-pick=${k}]`);
+function labels() {
+  const text = (k, t, set) => { chip(k).firstElementChild.textContent = t; chip(k).classList.toggle('set', !!set); };
+  text('mode', touring ? 'Roadtrips' : hours ? `Circuito de ${hours} h` : 'Estradas', touring || hours);
+  text('profile', PICK.profile.list.find(x => x[0] === profile)[1]);
+  text('kinds', kinds.length > 1 ? `${kinds.length} tipos` : kinds.length ? KINDS[kinds[0]][0] : 'Tipo', kinds.length);
+  text('radius', radius ? `Até ${radius} km` : 'País inteiro', radius);
+  chip('profile').hidden = touring; chip('kinds').hidden = chip('radius').hidden = touring || hours > 0;
+}
+let picking = null, wasOpen = null;   // wasOpen: tocar de novo no mesmo botão fecha
+for (const b of document.querySelectorAll('[data-pick]')) {
+  b.setAttribute('aria-haspopup', 'dialog');
+  b.addEventListener('pointerdown', () => { wasOpen = drawer.matches(':popover-open') ? picking : null; });
+  b.addEventListener('click', () => { const again = wasOpen === b.dataset.pick; wasOpen = null; if (!again) openDrawer(b.dataset.pick, b); });
+}
+function openDrawer(k, from) {
+  const p = PICK[k]; picking = k; drawer.dataset.kind = k; drawer.style.translate = '';
+  $('drawer-title').textContent = p.title; stuff.replaceChildren(); stuff.scrollTop = 0;
+  if (p.draw) p.draw(); else {
+    const list = typeof p.list === 'function' ? p.list() : p.list, now = p.now();
+    stuff.innerHTML = `<div class="options" role="radiogroup" aria-labelledby="drawer-title">${list.map(([v, name, about], i) => `<button role="radio" aria-checked="${v === now}" data-i="${i}"><span>${name}${about ? `<small>${about}</small>` : ''}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.500 4.500 4.500L19 7.500"/></svg></button>`).join('')}</div>`;
+    const all = [...stuff.querySelectorAll('button')];
+    all.forEach((b, i) => { b.onclick = () => { drawer.hidePopover(); if (list[i][0] !== p.now()) p.set(list[i][0]); }; });
+    stuff.onkeydown = e => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); all[(all.indexOf(document.activeElement) + d + all.length) % all.length].focus(); } };
+  }
+  const at = from.getBoundingClientRect(), under = innerHeight - at.bottom > 440;   // no computador, encosta no botão
+  drawer.style.setProperty('--x', Math.max(12, Math.min(at.left, innerWidth - 332)) + 'px');
+  drawer.style.setProperty('--y0', under ? at.bottom + 8 + 'px' : 'auto'); drawer.style.setProperty('--y1', under ? 'auto' : innerHeight - at.top + 8 + 'px'); drawer.style.setProperty('--from', under ? '0' : '100%');
+  drawer.showPopover();
+  (stuff.querySelector('[aria-checked=true]') || stuff.querySelector('input,button'))?.focus({ preventScroll: true, focusVisible: false });
+}
+drawer.addEventListener('toggle', e => { if (e.newState === 'closed' && !drawer.matches(':popover-open')) { picking = null; ring(); if (glimpse) { fly(...glimpse); glimpse = null; } } });
+{ // puxar a gaveta para baixo fecha
+  let g = null;
+  const zone = e => !wide.matches && e.isPrimary && !e.target.closest('input') && (!e.target.closest('.stuff') || stuff.scrollTop <= 0 && stuff.scrollHeight <= stuff.clientHeight + 1);
+  drawer.addEventListener('pointerdown', e => { if (zone(e)) g = { y: e.clientY, last: e.clientY, v: 0, on: false }; });
+  addEventListener('pointermove', e => {
+    if (!g || !e.isPrimary) return;
+    const d = e.clientY - g.y; g.v = g.v * .4 + (e.clientY - g.last) * .6; g.last = e.clientY;
+    if (!g.on && Math.abs(d) < 8) return;
+    if (!g.on) { g.on = true; drawer.classList.add('held'); }
+    drawer.style.translate = `0 ${d > 0 ? d : d * .12}px`;
+  });
+  for (const k of ['pointerup', 'pointercancel']) addEventListener(k, e => {
+    if (!g || !e.isPrimary) return;
+    const d = e.clientY - g.y, { on, v } = g; g = null; if (!on) return;
+    drawer.classList.remove('held'); drawer.style.translate = '';
+    drawer.addEventListener('click', swallow, { capture: true, once: true }); setTimeout(() => drawer.removeEventListener('click', swallow, true), 60);
+    if (d > 90 || v > 6 && d > 20) drawer.hidePopover();
+  });
+}
 // Tipos: dá para combinar, e a rota precisa ter todos
-$('types').firstChild.insertAdjacentHTML('beforeend', Object.entries(KINDS).map(([k, [name, about]]) => `<label><input type="checkbox" value="${k}"><span>${name}<small>${about}</small></span></label>`).join(''));
-const boxes = [...$('types').querySelectorAll('input')];
+function drawKinds() {
+  stuff.innerHTML = `<div class="options">${Object.entries(KINDS).map(([k, [name, about]]) => `<label><input type="checkbox" value="${k}"${kinds.includes(k) ? ' checked' : ''}><span>${name}<small>${about}</small></span></label>`).join('')}</div><div class="acts"><button class="btn" id="anykind">Limpar</button><button class="btn primary" id="seen"></button></div>`;
+  const boxes = [...stuff.querySelectorAll('input')], tally = () => { const n = ranked(profile).length; $('seen').textContent = n ? `Ver ${count(n)}` : 'Nenhuma aqui'; $('anykind').disabled = !kinds.length; };
+  boxes.forEach(b => { b.onchange = () => { setKinds(boxes.filter(x => x.checked).map(x => x.value)); tally(); }; });
+  $('anykind').onclick = () => { setKinds([]); boxes.forEach(b => { b.checked = false; }); tally(); };
+  $('seen').onclick = () => drawer.hidePopover(); tally();
+}
 function setKinds(list) {
-  kinds = list; store.set('kinds', kinds); limit = PAGE; boxes.forEach(b => b.checked = kinds.includes(b.value));
+  kinds = list; store.set('kinds', kinds); limit = PAGE;
   labels(); ghost?.remove(); open = active = pinned = null; render(); $('body').scrollTop = 0;
 }
-boxes.forEach(b => { b.checked = kinds.includes(b.value); b.onchange = () => setKinds(boxes.filter(x => x.checked).map(x => x.value)); });
-$('anykind').onclick = () => { setKinds([]); $('types').hidePopover(); };
-$('types').addEventListener('beforetoggle', () => {
-  const at = $('kinds').getBoundingClientRect(); below = innerHeight - at.bottom > 380;
-  $('types').style.top = below ? at.bottom + 8 + 'px' : 'auto'; $('types').style.bottom = below ? 'auto' : innerHeight - at.top + 8 + 'px'; $('types').style.setProperty('--from', below ? '0' : '100%'); $('types').style.left = Math.max(12, Math.min(at.left, innerWidth - 292)) + 'px';
-});
-map.on('dragend zoomend', () => { if (!moving && watch === null && !canRoam()) $('here').hidden = false; });
+// Distância: um controle deslizante, com o país inteiro à parte. O círculo no mapa mostra o alcance antes de aplicar
+const STEPS = [10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200];
+let reachRing = null, glimpse = null;   // glimpse: onde o mapa estava antes de mostrar o alcance
+const crow = km => 1000 * (km / 1.87) ** (1 / .94);   // o inverso de Catalog.roadKm: a linha reta que dá essa distância por estrada
+function ring(km = radius) {   // o alcance, desenhado em volta de onde se conta a distância
+  const at = base(); reachRing?.remove(); reachRing = null;
+  if (km && at && !touring && !hours && !showSaved) reachRing = L.circle(at, { radius: crow(km), className: 'reach-ring', interactive: false }).addTo(map);
+}
+function drawRadius() {
+  let km = radius || store.get('reach', 50);
+  const near = STEPS.reduce((b, x, i) => Math.abs(x - km) < Math.abs(STEPS[b] - km) ? i : b, 0);
+  stuff.innerHTML = `<p class="big"></p><p class="hint"></p><div class="dial"><input type="range" min="0" max="${STEPS.length - 1}" step="1" value="${near}" aria-label="Distância máxima"><div class="ends"><span>${STEPS[0]} km</span><span>${STEPS[STEPS.length - 1]} km</span></div></div>
+    <label class="switch"><span>País inteiro<small>Sem limite: a lista acompanha o que está no mapa</small></span><input type="checkbox" role="switch"${radius ? '' : ' checked'}></label><button class="btn primary" id="seen"></button>`;
+  const q = s => stuff.querySelector(s), slide = q('input[type=range]'), all = q('input[type=checkbox]');
+  const show = () => {
+    km = STEPS[slide.value]; const at = base(), free = all.checked;
+    slide.style.setProperty('--at', slide.value / (STEPS.length - 1) * 100 + '%'); slide.setAttribute('aria-valuetext', `${km} km`); stuff.classList.toggle('any', free);
+    q('.big').innerHTML = free ? 'País inteiro' : `<b>${km}</b> km`;
+    const n = !free && at && Catalog.covers(at) ? Catalog.near(at, km).filter(r => Catalog.roadKm(toStart(r, at)) <= km && kinds.every(k => KINDS[k][2](r))).length : null;
+    q('.hint').textContent = free ? 'Mova o controle para limitar a distância' : `por estrada, a partir ${origin?.at ? 'do lugar buscado' : 'da sua posição'}`;
+    $('seen').textContent = free ? 'Ver o país inteiro' : n === null ? 'Buscar até aqui' : n ? `Ver ${count(n)}` : 'Nenhuma estrada até aqui'; $('seen').disabled = n === 0;
+    ring(free ? 0 : km);
+  };
+  slide.oninput = () => { all.checked = false; show(); };
+  slide.onchange = () => {   // soltou: o mapa abre até o círculo caber acima da gaveta
+    if (!reachRing || wide.matches) return;
+    if (!glimpse) glimpse = aim ? [aim.c, aim.z] : [map.getCenter(), map.getZoom()];
+    const v = map._getBoundsCenterZoom(reachRing.getBounds(), { paddingTopLeft: L.point(16, safeTop() + 16), paddingBottomRight: L.point(16, drawer.offsetHeight + 16), maxZoom: 12 }); fly(v.center, v.zoom);
+  }; all.onchange = show; show();
+  $('seen').onclick = () => { const v = all.checked ? 0 : km; if (v) { store.set('reach', v); glimpse = null; } drawer.hidePopover(); setRadius(v); };
+}
+function setRadius(v) {
+  const was = radius, changed = v !== was; radius = v; store.set('distance', v); labels(); ring();
+  if (!Catalog.size || !changed && !v) return;
+  if (canRoam()) { roaming = false; if (origin?.me) origin = null; return roam(); }
+  if (!origin?.at) origin = { me: true };   // distância é sempre a partir do lugar buscado ou de onde a pessoa está
+  if (origin.at || me) return go();
+  locate(() => { ring(); go(); }, () => { radius = was; store.set('distance', was); origin = null; labels(); ring(); });   // sem posição não dá para limitar
+}
+map.on('dragend zoomend', () => { if (!moving && !touring && watch === null && !canRoam()) $('here').hidden = false; });
 labels();
 
 // ---------- camadas, dia e noite ----------
@@ -1186,8 +1374,8 @@ $('follow').onclick = () => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && watch !== null) keepAwake(); });
 // Busca, filtros e seções são as mesmas peças: no computador ficam no cabeçalho e ao lado do painel; no celular, dentro da folha
 function arrange() {
-  if (wide.matches) { $('head').append($('find'), $('tabs')); $('head').after($('filters')); $('bar').after($('status'), $('order')); }
-  else { $('handle').after($('find'), $('filters')); $('panel').append($('tabs')); $('body').prepend($('status'), $('order')); }   // contagem e ordem rolam com a lista
+  if (wide.matches) { $('head').append($('find'), $('tabs')); $('head').after($('filters')); $('bar').after($('sum')); }
+  else { $('handle').after($('find'), $('filters')); $('panel').append($('tabs')); $('body').prepend($('sum')); }   // contagem e ordem rolam com a lista
 }
 arrange();
 wide.addEventListener('change', () => { arrange(); frame(); gauge(); if (wide.matches && level === 'bar') level = 'half'; sheet(); });
@@ -1196,7 +1384,7 @@ addEventListener('resize', () => { map.invalidateSize(); gauge(); sheet(); });
 if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(me, 10, { jump: true }); }
 else if (gps) navigator.permissions?.query({ name: 'geolocation' }).then(s => { if (s.state === 'granted') gps.getCurrentPosition(showMe, () => {}, { maximumAge: 300000 }); }).catch(() => {});   // já autorizada: usa sem perguntar nem mexer no mapa
 render();
-if (roads.length) { $('here').hidden = true; if (+$('radius').value && shown().length) fit(shown(), true); }
+if (roads.length) { $('here').hidden = true; if (radius && shown().length) fit(shown(), true); }
 if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) whole(true);   // primeira vez: Portugal inteiro
-catalog.then(() => { if (linked()) return; if (canRoam() && !open && !origin) { if (me) center(me, 9, true); roam(); } else if (!+$('radius').value && !Catalog.size && shown().length && !roaming && !origin) fit(shown(), true); });
+Promise.all([catalog, journeys, spice]).then(() => { if (linked()) return; if (canRoam() && !open && !origin) { if (me) center(me, 9, true); roam(); } else if (!radius && !Catalog.size && shown().length && !roaming && !origin) fit(shown(), true); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});

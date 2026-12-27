@@ -1,5 +1,5 @@
 // Rede primeiro (para receber versões novas), cópia guardada quando não há sinal.
-const CACHE = 'curvas-15';
+const CACHE = 'curvas-16';
 const SHELL = ['./', 'style.css', 'mapstyle.js', 'core.js', 'catalog.js', 'cluster.js', 'loop.js', 'story.js', 'gallery.js', 'flight.js', 'app.js', 'manifest.webmanifest', 'icon-180.png',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js',
@@ -9,7 +9,7 @@ const SHELL = ['./', 'style.css', 'mapstyle.js', 'core.js', 'catalog.js', 'clust
 const HOSTS = ['cdnjs.cloudflare.com', 'fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.jsdelivr.net'];
 // O GitHub manda guardar os arquivos por 10 minutos. Sem isto, uma publicação nova se misturaria com partes antigas.
 const fresh = f => new Request(f, { cache: 'no-cache' });
-self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(f => f.startsWith('http') ? f : fresh(f))).then(() => c.add(fresh('portugal.json')).catch(() => {}))).then(() => self.skipWaiting())));
+self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(f => f.startsWith('http') ? f : fresh(f))).then(() => Promise.all(['portugal.json', 'roadtrips.json', 'media.json'].map(f => c.add(fresh(f)).catch(() => {}))))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(ks => Promise.all(ks.filter(k => k.startsWith('curvas-') && k !== CACHE).map(k => caches.delete(k))))
   .then(() => self.clients.claim())));

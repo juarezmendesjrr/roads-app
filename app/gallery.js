@@ -1,7 +1,7 @@
 // Foto ampliada: tela cheia, com pinça para aproximar e deslize para passar. Só interface: as fotos vêm de app.js.
 const Gallery = (() => {
   const icon = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-  const box = document.createElement('dialog'); box.id = 'viewer'; box.setAttribute('aria-label', 'Fotos aéreas da estrada');
+  const box = document.createElement('dialog'); box.id = 'viewer'; box.setAttribute('aria-label', 'Fotos da estrada');
   box.innerHTML = `<div class="track"></div>
     <div class="bar"><b class="count"></b><button class="zoomer" aria-label="Aproximar">${icon('M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13Zm5 11.500 5 5M8 10.500h5"/><path class="plus" d="M10.500 8v5')}</button><button class="shut" aria-label="Fechar">${icon('M6 6l12 12M18 6 6 18')}</button></div>
     <button class="step prev" aria-label="Foto anterior">${icon('m15 5-7 7 7 7')}</button><button class="step next" aria-label="Próxima foto">${icon('m9 5 7 7-7 7')}</button>
@@ -14,7 +14,7 @@ const Gallery = (() => {
   function fill(i) {   // a miniatura já carregada aparece desfocada até a foto grande chegar
     const el = slides[i]; if (!el || el.firstChild) return;
     el.innerHTML = '<img class="blur" alt="" draggable="false"><img class="big" crossorigin="anonymous" draggable="false">';
-    const [low, big] = el.children; low.src = shots[i].thumb; big.alt = shots[i].text;
+    const [low, big] = el.children; low.src = shots[i].thumb; big.alt = shots[i].text; el.classList.toggle('real', !!shots[i].real);
     big.onload = () => { big.classList.add('in'); el.classList.add('done'); };
     big.onerror = () => { if (big.src !== shots[i].backup) big.src = shots[i].backup; else el.classList.add('done', 'fail'); };
     big.src = shots[i].big(innerWidth, innerHeight);
