@@ -242,7 +242,7 @@ function ranked(p, by = sort) {   // da melhor para a pior; guardada, porque a l
 }
 // O mapa ocupa a tela toda: a parte livre é a que não está atrás do painel nem dos filtros
 const wide = matchMedia('(min-width:800px),(orientation:landscape) and (min-width:600px)');
-const free = () => wide.matches ? level === 'bar' ? { l: 24, t: 170, r: 76, b: 24 } : { l: $('panel').offsetWidth + 32, t: 140, r: 76, b: 24 } : { l: 24, t: safeTop() + 28, r: 72, b: Math.min(sheetHeight(), innerHeight * .62) + 32 };
+const free = () => wide.matches ? level === 'bar' ? { l: 24, t: 170, r: 76, b: 24 } : { l: $('panel').offsetWidth + 32, t: 140, r: 76, b: 24 } : { l: 24, t: safeTop() + (open ? 18 : 28), r: 72, b: open ? Math.min(sizeOf('half'), innerHeight - safeTop() - 100) + 28 : Math.min(sheetHeight(), innerHeight * .62) + 32 };
 // Câmera: o mapa voa até o destino. Enquanto voa, `aim` guarda para onde vai, e as contas usam o destino, não o caminho
 const reduced = matchMedia('(prefers-reduced-motion:reduce)'), still = () => reduced.matches || document.hidden;
 let moving = false, aim = null;   // moving: o próprio app moveu o mapa
@@ -261,7 +261,11 @@ function grabMap() {   // a pessoa pegou o mapa no meio do voo: ele para onde es
   land(); moving = false; map._moveEnd(true); map.stop();
 }
 for (const e of ['pointerdown', 'wheel', 'keydown']) map.getContainer().addEventListener(e, grabMap, { capture: true, passive: true });
-const frameTo = (bounds, maxZoom, jump) => { const f = free(), v = map._getBoundsCenterZoom(L.latLngBounds(bounds), { paddingTopLeft: L.point(f.l, f.t), paddingBottomRight: L.point(f.r, f.b), maxZoom }); fly(v.center, v.zoom, { jump }); };
+function frameTo(bounds, maxZoom, jump) {
+  const f = free(), snap = map.options.zoomSnap; if (open) map.options.zoomSnap = .05;   // uma estrada aberta preenche o espaço livre: o zoom para entre dois níveis
+  const v = map._getBoundsCenterZoom(L.latLngBounds(bounds), { paddingTopLeft: L.point(f.l, f.t), paddingBottomRight: L.point(f.r, f.b), maxZoom });
+  fly(v.center, v.zoom, { jump }); map.options.zoomSnap = snap;
+}
 const fit = (list, jump) => frameTo(list.flatMap(latlng), 15, jump);
 function visible() {
   const f = free(), s = map.getSize(), ll = (x, y) => aim ? map.unproject(map.project(aim.c, aim.z).subtract(s.divideBy(2)).add([x, y]), aim.z) : map.containerPointToLatLng([x, y]);
@@ -276,7 +280,22 @@ const safeTop = () => parseFloat(getComputedStyle(document.documentElement).getP
 // recolhida cabem só alça (22), busca (56), filtros (46) e seções (74); com uma estrada aberta, alça, botões (52) e ação (76)
 const dock = () => 22 + (open ? 52 + 76 : 56 + (showSaved ? 0 : 46) + 74);
 const paged = () => !wide.matches;   // no celular, a folha inteira (lista ou rota) vira página: vai até o topo e perde os cantos
-const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight : Math.round(innerHeight * .62);
+const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight : open && peek ? peek : Math.round(innerHeight * .62);
+// Com uma estrada aberta, a folha sobe até as métricas aparecerem inteiras acima do botão. A altura é medida em cada rota:
+// título de uma ou três linhas, letra maior no aparelho, tela pequena. Se não sobrar mapa, as fotos cedem espaço
+let peek = 0;
+function gauge() {
+  const d = $('detail'), four = d.querySelector('.four'), was = peek;
+  if (!open || !four || wide.matches) { peek = 0; d.style.removeProperty('--trim'); return was !== 0; }
+  const px = n => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
+  d.style.width = innerWidth + 'px'; d.style.setProperty('--trim', '0px');   // como se a folha já estivesse aberta, na largura toda
+  const need = 76 + four.offsetTop + four.offsetHeight - (four.offsetParent === d ? 0 : d.offsetTop) + 18 + Math.max(...[...$('cta').children].map(b => b.offsetHeight)) + 24 + px('--sb');
+  const room = innerHeight - px('--safe') - 170, trim = Math.max(0, Math.min(d.firstChild.offsetHeight - 56, need - room));
+  d.style.width = ''; d.style.setProperty('--trim', trim + 'px');
+  peek = Math.round(Math.min(need - trim, innerHeight - px('--safe') - 24));
+  return Math.abs(peek - was) > 1;
+}
+new ResizeObserver(() => { if (open && !drag && !touch?.mine && gauge() && level === 'half') sheet(); }).observe($('detail'));   // a letra carregou, o texto mudou
 const sheetHeight = () => wide.matches ? 0 : sizeOf(level);
 function shape(h) {   // a forma acompanha a altura: solta e de vidro embaixo, encostada e opaca ao abrir
   const at = document.documentElement.style;
@@ -290,10 +309,18 @@ function sheet(l = level) {
   $('handle').setAttribute('aria-label', shut ? 'Abrir a lista' : 'Recolher a lista'); $('handle').setAttribute('aria-expanded', !shut);
   document.body.dataset.sheet = l;
   if (watch === null) shape(sheetHeight());
+  invite();
+}
+let inviting = 0;
+function invite(stay = true) {   // com a lista inteira parada, o botão de mapa entra ao lado da busca; em qualquer outro caso, sai
+  const b = document.body.classList;
+  if (!stay || wide.matches || level !== 'full' || open || seek) { clearTimeout(inviting); inviting = 0; b.remove('mapped'); return; }
+  if (!inviting && !b.contains('mapped')) inviting = setTimeout(() => { inviting = 0; b.add('mapped'); }, 780);   // a folha leva uns 0,3 s para assentar, mais meio segundo
 }
 const LEVELS = ['bar', 'half', 'full'];
 $('toggle').onclick = () => sheet(level === 'bar' ? 'half' : 'bar');
 $('handle').onclick = () => sheet(level === 'bar' ? 'half' : 'bar');
+$('tomap').onclick = () => { sheet('bar'); $('handle').focus({ preventScroll: true, focusVisible: false }); };
 let drag = null;
 const dragStart = y => { drag = { from: $('panel').offsetHeight, y0: y, last: y, speed: 0, h: 0, on: false }; };
 function dragMove(y) {
@@ -301,7 +328,7 @@ function dragMove(y) {
   if (!drag.on) { drag.on = true; document.documentElement.classList.add('dragging'); if (document.activeElement === q) q.blur(); }
   const max = sizeOf('full'), h = drag.from + drag.y0 - y;
   drag.h = h > max ? max + (h - max) * .15 : h < dock() ? dock() - (dock() - h) * .25 : h;   // resiste nas pontas
-  shape(drag.h);
+  shape(drag.h); if (drag.h < max - 24) invite(false);
 }
 function dragEnd() {
   const d = drag; drag = null;
@@ -367,11 +394,11 @@ const through = r => 'Por ' + (r.refs.join(', ') || 'estradas locais');
 const outlines = new WeakMap();
 function outline(r, f) {   // a silhueta da estrada; f marca um ponto dela, de 0 a 1
   if (f === undefined && outlines.has(r)) return outlines.get(r);
-  const k = Math.cos(r.pts[0][0] * Math.PI / 180), p = Core.resample(r.pts, Math.max(30, r.len / 160)).map(q => [q[1] * k, -q[0]]);
-  const xs = p.map(q => q[0]), ys = p.map(q => q[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y, z = 74 / Math.max(w, h);
+  const k = Math.cos(r.pts[0][0] * Math.PI / 180), p = Core.resample(r.pts, Math.max(30, r.len / 280)).map(q => [q[1] * k, -q[0]]);
+  const xs = p.map(q => q[0]), ys = p.map(q => q[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y, z = 80 / Math.max(w, h);
   const d = 'M' + p.map(q => ((q[0] - x - w / 2) * z + 50).toFixed(1) + ' ' + ((q[1] - y - h / 2) * z + 50).toFixed(1)).join('L');
   const q = f === undefined ? null : p[Math.round(f * (p.length - 1))], spot = q ? `<circle cx="${((q[0] - x - w / 2) * z + 50).toFixed(1)}" cy="${((q[1] - y - h / 2) * z + 50).toFixed(1)}" r="8"/>` : '';
-  const svg = `<svg viewBox="0 0 100 100" aria-hidden="true"><path d="${d}" stroke-width="4.5"/>${spot}</svg>`;
+  const svg = `<svg viewBox="0 0 100 100" aria-hidden="true"><path d="${d}" stroke-width="2.2"/>${spot}</svg>`;
   if (q) return svg;
   outlines.set(r, svg); return svg;
 }
@@ -461,6 +488,7 @@ function watchShot(img, spare) {
     if (hi - lo < 4) swap(); else ready.add(img.src);
   };
 }
+const mouse = matchMedia('(hover:hover)').matches;
 let items = [];   // o que está na tela: estrada, linhas, etiqueta e botão da lista
 function render() {
   const old = glance(), list = shown();
@@ -470,21 +498,22 @@ function render() {
   layers.clearLayers(); $('list').innerHTML = '';
   items = list.map(r => {
     const pts = latlng(r), li = document.createElement('li');
-    const back = L.polyline(pts, { className: 'case', interactive: false }).addTo(layers), line = L.polyline(pts, { className: 'line' }).addTo(layers);
+    const back = L.polyline(pts, { className: 'case', interactive: mouse, smoothFactor: .4 }).addTo(layers), line = L.polyline(pts, { className: 'line', smoothFactor: .4 }).addTo(layers);
     const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).addTo(layers);
     const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), `${km(r.len)} km`, !r.loop && '~' + duration(minutesOf(r)), r.away >= 1000 && base() && (m => byRoad(m, base(), r.pts[0]) ? `a ~${Math.round(Catalog.roadKm(m))} km` : `a ${Math.round(m / 1000)} km em linha reta`)(toStart(r, base())), r.profile && `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
     li.innerHTML = `<button class="road">${photo(r)}<span>${plate(r)}<span class="title">${esc(place(r))}</span>${about(r)}${rating(r)}<span class="facts">${facts}</span></span>
       <span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span></button>`;
     watchPhoto(li, r);
     const it = { r, back, line, pill, li, row: li.firstChild };
-    line.on('click', () => pick(r)); pill.on('click', () => pick(r));
+    for (const l of [back, line, pill]) l.on('click', () => pick(r));
+    hover(it);
     it.row.onclick = () => pick(r);
-    if (matchMedia('(hover:hover)').matches) { it.row.onmouseenter = () => mark(r); it.row.onmouseleave = () => mark(null); }
+    if (mouse) { it.row.onmouseenter = () => mark(r); it.row.onmouseleave = () => mark(null); }
     $('list').append(li);
     return it;
   });
   $('list').hidden = !!open || !list.length; $('detail').hidden = !open;
-  landing(); $('detail').replaceChildren(...open ? details(open) : []); frame();
+  landing(); plot?.end(); $('detail').replaceChildren(...open ? details(open) : []); frame(); gauge();
   sheet(); group(); mark(active); spread(); bloom();
   queueMicrotask(() => settle(old));   // depois que quem chamou acertou a rolagem
 }
@@ -576,9 +605,9 @@ function group() {
       if (listed.has(r.pts)) { alone.add(r.pts); continue; }
       if (!area.contains(c.at)) continue;
       const choose = () => { const own = ranked(profile).find(x => x.pts === r.pts) || r; pinned = own; pick(own); };
-      const back = L.polyline(pts, { className: 'case', interactive: false }).addTo(groups), line = L.polyline(pts, { className: 'line' }).on('click', choose).addTo(groups);
+      const back = L.polyline(pts, { className: 'case', interactive: mouse, smoothFactor: .4 }).addTo(groups), line = L.polyline(pts, { className: 'line', smoothFactor: .4 }).on('click', choose).addTo(groups);
       const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).on('click', choose).addTo(groups);
-      extras.push({ r, back, line, pill });
+      const it = { r, back, line, pill }; back.on('click', choose); hover(it); extras.push(it);
     } else if (area.contains(c.at)) {
       const n = c.roads.length, size = n < 10 ? 36 : n < 50 ? 42 : n < 200 ? 48 : 54, text = `${n} rotas. Aproximar`;
       const el = L.marker(c.at, { title: text, alt: text, icon: L.divIcon({ className: 'group', html: `<b>${n}</b>`, iconSize: [size, size] }) }).on('click', () => enter(c)).addTo(groups)._icon; el.setAttribute('aria-label', text);
@@ -593,17 +622,46 @@ function enter(c) {
   const mid = map.project(b.getCenter(), z).add([(f.r - f.l) / 2, (f.b - f.t) / 2]);   // o centro da parte livre, não o da tela
   fly(map.unproject(mid, z), z, { loud: true });
 }
+// Com o mouse sobre a linha ou a nota, a estrada acende no mapa como a escolhida, e o cartão dela na lista também
+let lit = null, dark = 0;
+function hover(it) {
+  if (!mouse) return;
+  for (const l of [it.back, it.line, it.pill]) {
+    l.on('mouseover', () => { clearTimeout(dark); if (lit === it) return; const was = lit; lit = it; if (was) shine(was, false); shine(it, true); });
+    l.on('mouseout', () => { clearTimeout(dark); dark = setTimeout(() => { const was = lit; lit = null; if (was) shine(was, false); }, 60); });   // a folga evita piscar ao passar da linha para a nota
+  }
+}
+function shine(it, over) {
+  const on = over || it.r === active, icon = it.pill._icon;
+  for (const l of [it.back, it.line]) { l._path?.classList.toggle('on', on); l._path?.classList.toggle('dim', !!open && !on); if (over) l.bringToFront(); }
+  icon?.classList.toggle('on', on); it.pill.setZIndexOffset(on ? 1000 : icon?.classList.contains('dot') ? -500 : 0); it.pill.setOpacity(open && !on ? .5 : 1);
+  it.row?.classList.toggle('on', on);
+  ends();
+}
+const tips = L.layerGroup().addTo(map);
+function ends() {   // início e fim da estrada em destaque; circuito tem um ponto só, e de longe, quando se encostariam, nenhum
+  tips.clearLayers();
+  for (const r of new Set([active, lit?.r])) {
+    if (!r) continue;
+    const pts = latlng(r), a = pts[0], b = pts[pts.length - 1];
+    if (!r.loop && map.latLngToLayerPoint(a).distanceTo(map.latLngToLayerPoint(b)) < 22) continue;
+    for (const at of r.loop ? [a] : [a, b]) L.circleMarker(at, { radius: 5, className: 'tip', interactive: false }).addTo(tips);
+  }
+}
+map.on('zoomend', ends);   // vindo de longe, as pontas só se separam quando o mapa chega
 // Só troca o destaque: refazer a lista perderia a rolagem
 function mark(r) {
   if (!open) active = r;
+  lit = null;
   for (const it of items) {
     const on = it.r === active, away = it.grouped && !on;   // dentro de um grupo, só a escolhida aparece
     for (const l of [it.back, it.line]) l._path?.classList.toggle('away', away);
-    it.pill._icon?.classList.toggle('away', away);
+    it.pill._icon?.classList.toggle('away', away || it.r === open);   // aberta, a nota já está no painel e a etiqueta cobriria curvas
     for (const l of [it.back, it.line]) { l._path?.classList.toggle('on', on); l._path?.classList.toggle('dim', !!open && !on); if (on) l.bringToFront(); }
     it.pill._icon?.classList.toggle('on', on); it.pill.setZIndexOffset(on ? 1000 : 0); it.pill.setOpacity(open && !on ? .5 : 1);
     it.row.classList.toggle('on', on);
   }
+  ends();
 }
 // Cada etiqueta anda pela própria estrada até não cobrir outra
 function spread() {
@@ -653,22 +711,21 @@ function details(r) {
   if (r.urban > .1) care.push(`${Math.round(r.urban * 100)}% em povoação`);
   const d = document.createElement('div');
   const four = [[r.loop ? duration(r.minutes) : '~' + duration(minutesOf(r)), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
-  const names = { equilibrio: 'Equilíbrio', curvas: 'Mais curvas', vista: 'Mais vista' };
-  const story = [r.loop ? esc(through(r)) + '.' : '', r.nick || r.fame ? esc([r.nick && stretch(r), r.fame].filter(Boolean).join('. ')) + '.' : '',
-    r.fame ? '' : esc(Story.tell(r)),   // sem nada escrito sobre ela, a descrição sai dos dados
+  // o que os sites dizem abre o parágrafo, e a descrição medida continua dali
+  const told = r.say || (r.fame ? r.fame + '.' : '');
+  const story = [r.loop ? esc(through(r)) + '.' : '', esc([told, Story.tell(r)].filter(Boolean).join(' ')),
     r.travel && (!me || origin?.at) ? `Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.` : ''].filter(Boolean).map(t => t.replace(/\.\.$/, '.'));
-  const views = shots(r), sky = views.every(v => mainland(v.c)) ? AERIAL : views.some(v => mainland(v.c)) ? `${AERIAL} e ${SENTINEL}` : SENTINEL, rise = chart(r);
+  const views = shots(r), rise = chart(r);
   d.innerHTML = `${bento(r, views)}
     <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div><span class="score" aria-label="nota">${Core.score(r, profile)}</span><p class="reach">${reach(r)}</p></div>
     <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${String(v).replace(/ ?([a-z]+)/g, ' <small>$1</small>')}</dd></div>`).join('')}</dl>
     ${story.length ? `<section class="story"><h2>Sobre a rota</h2>${story.map(t => `<p>${t}</p>`).join('')}</section>` : ''}
     ${r.cites ? `<section class="sites"><h2>Recomendada por</h2>${row(fromSites(r))}<p>${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</p></section>` : ''}
-    ${r.loop ? '' : '<section class="rate" role="group" aria-label="Sua avaliação"></section>'}
     <ul class="traits" aria-label="Características">${good.map(t => `<li>${esc(t)}</li>`).join('')}${care.map(t => `<li class="care"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span class="sr">Atenção: </span>${esc(t)}</li>`).join('')}</ul>
     ${vector ? aloft(r) : ''}
     ${rise ? `<section><h2>Altitude</h2>${rise}</section>` : ''}
-    <div class="credits">${r.fame ? '' : '<p class="credit">Descrição gerada a partir dos dados do mapa e do relevo.</p>'}<p class="credit">Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p>
-    <p class="credit">Imagens aéreas: ${sky}</p></div>`;
+    ${r.loop ? '' : '<section class="rate" role="group" aria-label="Sua avaliação"></section>'}
+    <section class="notes"><h2>Entenda os dados</h2><dl>${explain(r, views, story.length).map(([t, x]) => `<div><dt>${t}</dt><dd>${x}</dd></div>`).join('')}</dl></section>`;
   if (!r.loop) rate(d.querySelector('.rate'), r);
   d.querySelectorAll('.bento button').forEach((b, i, all) => { b.onclick = () => Gallery.open(views, i, n => all[Math.min(n, all.length - 1)]); if (i) watchShot(b.querySelector('img'), views[i].backup); });
   if (vector) d.querySelector('.aloft .go').onclick = () => takeOff(r);
@@ -676,6 +733,17 @@ function details(r) {
   watchPhoto(d, r);
   explore(d, r);
   return d.children;
+}
+// O que é a nota, de onde vêm as imagens e quem escreveu a descrição, em palavras simples
+function explain(r, views, told) {
+  const [name, most] = { equilibrio: ['Equilíbrio', 'curvas e vista pesam mais'], curvas: ['Mais curvas', 'as curvas pesam mais'], vista: ['Mais vista', 'a vista pesa quase metade'] }[profile];
+  const air = views.some(v => mainland(v.c)), space = views.some(v => !mainland(v.c));
+  return [
+    ['Nota', `Vai de 0 a 100 e junta curvas, ritmo, extensão, desnível, vista e largura da estrada. No filtro ${name}, ${most}. Trechos em povoação tiram pontos.`],
+    ['Imagens', [air && 'Fotos aéreas de 2018, da <a href="https://www.dgterritorio.gov.pt" target="_blank" rel="noopener">Direção-Geral do Território</a>.', space && `Imagens de satélite, com menos detalhe: ${SENTINEL}.`, 'A estrada pode ter mudado desde então.'].filter(Boolean).join(' ')],
+    told && ['Descrição', `${r.fame ? 'A primeira frase vem de sites que falam da estrada. O resto foi escrito' : 'Escrita'} automaticamente a partir das medidas da estrada, do mapa e do relevo. Não é o relato de quem passou por lá.`],
+    r.url && !r.cites && ['Nome e fama', `Segundo <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>.`],
+  ].filter(Boolean);
 }
 function rate(el, r) {   // refeita sozinha, para não interromper o sobrevoo
   el.innerHTML = `<h2>${mine(r) ? 'Sua avaliação' : 'Já dirigiu essa rota?'}</h2><p>${mine(r) ? 'Toque na mesma estrela para apagar.' : 'Dê de 1 a 5 estrelas. Fica só neste aparelho.'}</p><div class="pick">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-pressed="${n === mine(r)}" aria-label="${n} estrela${n > 1 ? 's' : ''}" class="${n <= mine(r) ? 'on' : ''}">★</button>`).join('')}</div>`;
@@ -782,24 +850,65 @@ function chart(r) {
   if (!h || h.length < 2) return '';
   const lo = Math.min(...h), hi = Math.max(...h), span = Math.max(hi - lo, 40);
   const pts = h.map((v, i) => `${(i / (h.length - 1) * 300).toFixed(1)},${(68 - (v - lo) / span * 62).toFixed(1)}`).join(' ');
-  return `<div class="chart"><svg viewBox="0 0 300 76" preserveAspectRatio="none" aria-hidden="true">
-    <polygon points="0,76 ${pts} 300,76" fill="currentColor" fill-opacity=".13" stroke="none"/><polyline points="${pts}" vector-effect="non-scaling-stroke"/></svg><i hidden></i>
-    <input type="range" min="0" max="1000" value="0" aria-label="Altitude ao longo da estrada"></div><p class="read">Altitude de ${lo} a ${hi} m. Deslize no gráfico para ver o ponto no mapa.</p>`;
+  return `<div class="ground" role="img" aria-label="Mapa da rota"></div><div class="chart"><svg viewBox="0 0 300 76" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="0,76 ${pts} 300,76" fill="currentColor" fill-opacity=".13" stroke="none"/><polyline points="${pts}" vector-effect="non-scaling-stroke"/></svg><i></i><b></b>
+    <input type="range" min="0" max="1000" value="0" aria-label="Altitude ao longo da estrada"></div><p class="read">De ${lo} a ${hi} m. Deslize no gráfico para percorrer a rota.</p>`;
 }
+// Mapa da seção Altitude: a página cobre o mapa grande, então o ponto do gráfico anda neste. Só é criado quando a seção se aproxima da tela
+let plot = null;
+function ground(el, r) {
+  let m = null, back = [], dot = null, at = r.pts[0];
+  const fit = () => { m.invalidateSize({ animate: false }); m.fitBounds(L.latLngBounds(latlng(r)), { padding: [26, 26], maxZoom: 15, animate: false }); };
+  const draw = () => { if (m) { back.forEach(l => l.remove()); back = [drawn(), shade(.35)].filter(Boolean).map(l => l.addTo(m)); } };
+  const place = p => { at = p; dot?.setLatLng(p.slice(0, 2)); };
+  const start = () => {
+    m = L.map(el, { zoomControl: false, zoomSnap: .05, dragging: false, touchZoom: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, tap: false });   // parado: o dedo continua rolando a página
+    m.attributionControl.setPrefix(false);
+    for (const [k, z] of [['base', 200], ['shade', 210], ['names', 220]]) m.createPane(k).style.zIndex = z;
+    fit(); draw();
+    const pts = latlng(r), line = c => L.polyline(pts, { className: c, interactive: false, smoothFactor: .4 }).addTo(m);
+    line('case on'); line('line on');
+    for (const p of r.loop ? [pts[0]] : [pts[0], pts[pts.length - 1]]) L.circleMarker(p, { radius: 5, className: 'tip', interactive: false }).addTo(m);
+    dot = L.circleMarker(at.slice(0, 2), GHOST).addTo(m); size.observe(el);
+  };
+  const size = new ResizeObserver(() => { if (el.offsetWidth) fit(); });
+  const near = new IntersectionObserver(([e]) => { if (e.isIntersecting) { near.disconnect(); start(); } }, { root: $('body'), rootMargin: '400px 0px' });
+  near.observe(el);
+  plot = { place, draw, end() { near.disconnect(); size.disconnect(); m?.remove(); m = null; plot = null; } };
+}
+const GHOST = { radius: 8, className: 'ghost', color: '#fff', weight: 3, fillColor: '#15201c', fillOpacity: 1, interactive: false };
 function explore(d, r) {
   const input = d.querySelector('.chart input'); sync = null;
   if (!input) return;
-  const line = Core.resample(r.pts, 100), bar = d.querySelector('.chart i'), read = d.querySelector('.read');
+  const line = Core.resample(r.pts, 100), h = r.profile, lo = Math.min(...h), span = Math.max(Math.max(...h) - lo, 40);
+  const chart = d.querySelector('.chart'), bar = chart.querySelector('i'), knob = chart.querySelector('b'), read = d.querySelector('.read');
+  ground(d.querySelector('.ground'), r);
+  const point = f => {   // a marca do gráfico e o ponto do mapa da seção
+    const x = f * (h.length - 1), a = Math.floor(x), v = h[a] + ((h[a + 1] ?? h[a]) - h[a]) * (x - a);
+    bar.style.left = knob.style.left = f * 100 + '%'; knob.style.top = 68 - (v - lo) / span * 62 + 'px';
+    const p = line[Math.round(f * (line.length - 1))]; plot?.place(p); return p;
+  };
   const show = f => {
-    const p = line[Math.round(f * (line.length - 1))], t = `${r.profile[Math.round(f * (r.profile.length - 1))]} m de altitude, no km ${km(f * r.len)}`;
-    bar.hidden = false; bar.style.left = f * 100 + '%'; read.textContent = t; input.setAttribute('aria-valuetext', t);
-    ghost ||= L.circleMarker(p, { radius: 8, className: 'ghost', color: '#fff', weight: 3, fillColor: '#15201c', fillOpacity: 1, interactive: false });
+    const p = point(f), t = `${h[Math.round(f * (h.length - 1))]} m de altitude, no km ${km(f * r.len)}`;
+    read.textContent = t; input.setAttribute('aria-valuetext', t);
+    ghost ||= L.circleMarker(p, GHOST);
     ghost.setLatLng(p.slice(0, 2)).addTo(map).bringToFront();
   };
+  point(0);
   sync = f => { input.value = f * 1000; show(f); };
   const lead = f => { if (flight?.plane.begun) { flight.pause(); flight.seek(f); } else show(f); };   // com o 3D aberto, o gráfico conduz o voo
-  input.oninput = () => lead(input.value / 1000);
-  input.onpointermove = e => { if (e.pointerType === 'mouse') { const b = input.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)); if (flight?.plane.begun) return; input.value = f * 1000; show(f); } };
+  input.oninput = () => lead(input.value / 1000);   // teclado e leitor de tela
+  // dedo e mouse: qualquer ponto do gráfico serve. O controle nativo do iPhone só responde se o dedo pegar o marcador
+  const to = e => { const b = chart.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)); input.value = f * 1000; return f; };
+  let held = null;   // { x, y, on }: com o dedo, só depois que o gesto se mostra horizontal; na vertical é rolagem
+  chart.onpointerdown = e => { if (e.button) return; held = { x: e.clientX, y: e.clientY, on: e.pointerType === 'mouse' }; chart.setPointerCapture(e.pointerId); if (held.on) lead(to(e)); };
+  chart.onpointermove = e => {
+    if (!held) { if (e.pointerType === 'mouse' && !flight?.plane.begun) show(to(e)); return; }
+    const dx = Math.abs(e.clientX - held.x), dy = Math.abs(e.clientY - held.y);
+    held.on ||= dx > 4 && dx > dy; if (held.on) lead(to(e));
+  };
+  chart.onpointerup = e => { if (held && (held.on || Math.abs(e.clientY - held.y) < 8)) lead(to(e)); held = null; };   // toque simples leva o ponto até ali
+  chart.onpointercancel = () => { held = null; };
 }
 const duration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`;
 // Sem origem, o Maps parte de onde a pessoa está. O app aceita 9 paradas; o Maps no navegador do celular, só 3.
@@ -1051,7 +1160,7 @@ function paint() {
   const t = store.get('theme', '') || (night.matches ? 'dark' : 'light'), changed = document.documentElement.dataset.theme !== t;
   document.documentElement.dataset.theme = t;
   document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#17191c' : '#ffffff';
-  if (changed) drawMap();
+  if (changed) { drawMap(); plot?.draw(); }
 }
 document.querySelectorAll('#menu input').forEach(i => {
   i.checked = i.value === (i.name === 'layer' ? layer : store.get('theme', '') || '');
@@ -1080,8 +1189,8 @@ function arrange() {
   else { $('handle').after($('find'), $('filters')); $('panel').append($('tabs')); $('body').prepend($('status'), $('order')); }   // contagem e ordem rolam com a lista
 }
 arrange();
-wide.addEventListener('change', () => { arrange(); frame(); if (wide.matches && level === 'bar') level = 'half'; sheet(); });
-addEventListener('resize', () => { map.invalidateSize(); sheet(); });
+wide.addEventListener('change', () => { arrange(); frame(); gauge(); if (wide.matches && level === 'bar') level = 'half'; sheet(); });
+addEventListener('resize', () => { map.invalidateSize(); gauge(); sheet(); });
 
 if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(me, 10, { jump: true }); }
 else if (gps) navigator.permissions?.query({ name: 'geolocation' }).then(s => { if (s.state === 'granted') gps.getCurrentPosition(showMe, () => {}, { maximumAge: 300000 }); }).catch(() => {});   // já autorizada: usa sem perguntar nem mexer no mapa

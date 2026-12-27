@@ -20,6 +20,7 @@
 <script>
 // antes de desenhar a tela, para não piscar: escolha guardada ou a do aparelho
 try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('curvas.theme')) || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'); } catch { document.documentElement.dataset.theme = 'light'; }
+if (document.documentElement.dataset.theme === 'dark') document.querySelector('meta[name=theme-color]').content = '#17191c';
 </script>
 </head>
 <body>
@@ -61,7 +62,7 @@ try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('
 </div>
 <div id="types" popover><fieldset><legend>Mostrar só rotas com</legend></fieldset><button class="btn" id="anykind">Limpar</button></div>
 <main id="panel">
-  <div id="grip"><button id="handle" aria-label="Mudar a altura da lista"></button>
+  <div id="grip"><button id="handle" aria-label="Mudar a altura da lista"></button><button id="tomap" aria-label="Voltar ao mapa" title="Voltar ao mapa"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="ember" gradientUnits="userSpaceOnUse" x1="12" y1="4" x2="12" y2="20"><stop/><stop offset="1"/></linearGradient></defs><path d="m3.500 6.500 5.500-2.500 6 2.500 5.500-2.500v13.500L15 20l-6-2.500L3.500 20ZM9 4v13.500M15 6.500V20"/></svg></button>
     <div id="bar" hidden><button id="back" aria-label="Voltar para a lista" title="Voltar para a lista"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4.500m6.500-7-7 7 7 7"/></svg></button><b id="name"></b><button id="save" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.500S3.500 15.500 3.500 9.300A4.600 4.600 0 0 1 12 6.900a4.600 4.600 0 0 1 8.500 2.400c0 6.200-8.500 11.200-8.500 11.200Z"/></svg></button><button id="share" aria-label="Compartilhar" title="Compartilhar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3.500m-4 4 4-4 4 4M7 11H5v9.500h14V11h-2"/></svg></button><button id="gpx" aria-label="Baixar GPX" title="Baixar GPX"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.500V15m-4.500-4.500L12 15l4.500-4.500M4.500 20.500h15"/></svg></button></div>
     <p id="status" role="status"></p>
     <label id="order" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m-3.5-3.5L8 19l3.5-3.5M16 19V5m-3.5 3.5L16 5l3.5 3.5"/></svg><span></span><select id="sort" aria-label="Ordenar a lista por"></select></label>
