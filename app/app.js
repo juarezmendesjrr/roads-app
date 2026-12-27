@@ -275,10 +275,12 @@ const docked = () => !wide.matches && level === 'bar';
 const safeTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe')) || 0;
 // recolhida cabem só alça (22), busca (56), filtros (46) e seções (74); com uma estrada aberta, alça, botões (52) e ação (76)
 const dock = () => 22 + (open ? 52 + 76 : 56 + (showSaved ? 0 : 46) + 74);
-const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight - safeTop() - 8 : Math.round(innerHeight * .62);
+const paged = () => !!open && !wide.matches;   // no celular, a rota aberta por inteiro vira página: vai até o topo e perde os cantos
+const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight - (paged() ? 0 : safeTop() + 8) : Math.round(innerHeight * .62);
 const sheetHeight = () => wide.matches ? 0 : sizeOf(level);
 function shape(h) {   // a forma acompanha a altura: solta e de vidro embaixo, encostada e opaca ao abrir
   const at = document.documentElement.style;
+  at.setProperty('--rise', paged() ? Math.max(0, Math.min(1, (h - sizeOf('half')) / (sizeOf('full') - sizeOf('half')))).toFixed(3) : 0);
   at.setProperty('--sheet', h + 'px'); at.setProperty('--open', wide.matches ? 1 : Math.max(0, Math.min(1, (h - dock()) / (sizeOf('half') - dock()))).toFixed(3));
 }
 function sheet(l = level) {
@@ -332,14 +334,23 @@ for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => {
 });
 // No começo da lista, puxar para baixo recolhe
 let touch = null;
-$('body').addEventListener('touchstart', e => { touch = !wide.matches && e.touches.length === 1 && !e.target.closest('.chart') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, mine: null } : null; }, { passive: true });
+$('body').addEventListener('touchstart', e => { touch = !wide.matches && e.touches.length === 1 && !e.target.closest('.chart,.deck') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, mine: null } : null; }, { passive: true });
 $('body').addEventListener('touchmove', e => {
   if (!touch) return;
   const dx = e.touches[0].clientX - touch.x, dy = e.touches[0].clientY - touch.y;
-  if (touch.mine === null) { touch.mine = $('body').scrollTop <= 0 && dy > 0 && dy > Math.abs(dx); if (touch.mine) dragStart(touch.y); }
-  if (touch.mine) { e.preventDefault(); dragMove(e.touches[0].clientY); }
+  if (touch.mine === null) {   // com uma estrada aberta a meia altura, rolar sobe a folha inteira antes de mexer no conteúdo
+    touch.top = $('body').scrollTop; touch.mine = Math.abs(dy) > Math.abs(dx) && (dy > 0 ? touch.top <= 0 : !!open && level === 'half');
+    if (touch.mine) dragStart(touch.y);
+  }
+  if (!touch.mine) return;
+  e.preventDefault();
+  const over = dy < 0 ? drag.from - dy - sizeOf('full') : 0;   // chegou ao topo com o dedo ainda subindo: segue rolando
+  dragMove(e.touches[0].clientY + Math.max(0, over));
+  if (dy < 0) $('body').scrollTop = touch.top + Math.max(0, over);
 }, { passive: false });
 for (const e of ['touchend', 'touchcancel']) $('body').addEventListener(e, () => { if (touch?.mine) dragEnd(); touch = null; });
+
+$('body').addEventListener('wheel', e => { if (!wide.matches && open && level === 'half' && e.deltaY > 0) { e.preventDefault(); sheet('full'); } }, { passive: false });
 
 let pinned = null;   // estrada escolhida na busca: aparece mesmo fora das 10 melhores
 const shown = () => showSaved ? order(saved, profile) : pinned ? [pinned, ...ranked(profile).filter(r => idOf(r) !== idOf(pinned)).slice(0, limit)] : ranked(profile).slice(0, limit);
@@ -354,12 +365,14 @@ function rating(r) {
 }
 const through = r => 'Por ' + (r.refs.join(', ') || 'estradas locais');
 const outlines = new WeakMap();
-function outline(r) {   // a silhueta da estrada faz o papel da foto
-  if (outlines.has(r)) return outlines.get(r);
+function outline(r, f) {   // a silhueta da estrada; f marca um ponto dela, de 0 a 1
+  if (f === undefined && outlines.has(r)) return outlines.get(r);
   const k = Math.cos(r.pts[0][0] * Math.PI / 180), p = Core.resample(r.pts, Math.max(30, r.len / 160)).map(q => [q[1] * k, -q[0]]);
   const xs = p.map(q => q[0]), ys = p.map(q => q[1]), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y, z = 74 / Math.max(w, h);
   const d = 'M' + p.map(q => ((q[0] - x - w / 2) * z + 50).toFixed(1) + ' ' + ((q[1] - y - h / 2) * z + 50).toFixed(1)).join('L');
-  const svg = `<svg viewBox="0 0 100 100" aria-hidden="true"><path d="${d}" stroke-width="4.5"/></svg>`;
+  const q = f === undefined ? null : p[Math.round(f * (p.length - 1))], spot = q ? `<circle cx="${((q[0] - x - w / 2) * z + 50).toFixed(1)}" cy="${((q[1] - y - h / 2) * z + 50).toFixed(1)}" r="8"/>` : '';
+  const svg = `<svg viewBox="0 0 100 100" aria-hidden="true"><path d="${d}" stroke-width="4.5"/>${spot}</svg>`;
+  if (q) return svg;
   outlines.set(r, svg); return svg;
 }
 
@@ -383,17 +396,47 @@ function report() {
   $('more').hidden = !!open || rest <= 0; $('more').textContent = `Mostrar mais ${Math.min(rest, PAGE)}`;
 }
 // Imagem aérea do trecho mais sinuoso, com a silhueta no canto. Fotos de rua quase não existem nestas estradas.
-const bends = new WeakMap();
+const bends = new WeakMap(), seconds = new WeakMap();   // seconds: o segundo trecho mais sinuoso, longe do primeiro
 function bend(r) {
-  if (r.look) return r.look;   // à beira-mar, o ponto mais perto da água
   if (bends.has(r)) return bends.get(r);
   const p = Core.resample(r.pts, 50), k = Math.cos(p[0][0] * Math.PI / 180), dir = p.slice(1).map((q, i) => Math.atan2(q[0] - p[i][0], (q[1] - p[i][1]) * k));
   const turn = dir.slice(1).map((a, i) => Math.abs(Math.atan2(Math.sin(a - dir[i]), Math.cos(a - dir[i]))));
-  let best = 0, at = p.length >> 1;
-  for (let i = 0; i + 9 < turn.length; i++) { const t = turn.slice(i, i + 9).reduce((a, b) => a + b, 0); if (t > best) { best = t; at = i + 5; } }
-  const w = p.slice(Math.max(0, at - 4), at + 5), mid = n => (Math.min(...w.map(q => q[n])) + Math.max(...w.map(q => q[n]))) / 2, c = [mid(0), mid(1)];
+  const pick = ok => { let best = 0, at = -1; for (let i = 0; i + 9 < turn.length; i++) { if (!ok(i + 5)) continue; const t = turn.slice(i, i + 9).reduce((a, b) => a + b, 0); if (t > best) { best = t; at = i + 5; } } return at; };
+  const middle = at => { const w = p.slice(Math.max(0, at - 4), at + 5), mid = n => (Math.min(...w.map(q => q[n])) + Math.max(...w.map(q => q[n]))) / 2; return [mid(0), mid(1)]; };
+  const first = pick(() => true), at = first < 0 ? p.length >> 1 : first, other = pick(i => Math.abs(i - at) > p.length * .15);
+  if (other >= 0) seconds.set(r, middle(other));
+  const c = r.look || middle(at);   // à beira-mar, o ponto mais perto da água
   bends.set(r, c); return c;
 }
+// Pontos da estrada que valem uma foto: o melhor trecho, o mais alto, outro trecho de curvas, o início e o fim
+const albums = new WeakMap();
+function shots(r) {
+  if (albums.has(r)) return albums.get(r);
+  const p = Core.resample(r.pts, 50), last = p.length - 1, near = c => p.reduce((b, q, i) => Core.dist(q, c) < Core.dist(p[b], c) ? i : b, 0), list = [];
+  const wide = c => mainland(c) ? 560 : 3600;
+  const add = (i, text, c = p[i]) => {
+    c = [c[0], c[1]]; if (list.some(v => Core.dist(v.c, c) < (mainland(c) ? 340 : 1000))) return;   // nada de fotos repetidas
+    const w = wide(c), url = (a, b, m, sharp = mainland(c)) => sharp ? wms(c, a, b, m) : eox(c, a, b, m);
+    list.push({ c, text, map: outline(r, i / last), credit: mainland(c) ? `Foto aérea: ${AERIAL}` : `Imagem de satélite: ${SENTINEL}`,
+      thumb: list.length ? url(480, 360, w) : mainland(c) ? fine(r) : coarse(r), backup: eox(c, 800, 800, 3600),
+      big: (vw, vh) => { const k = Math.min(devicePixelRatio * 1.5, 2600 / Math.max(vw, vh)), m = w * .9 * Math.max(1, vw / vh); return url(Math.round(vw * k), Math.round(vh * k), m); } });
+  };
+  const c = bend(r); add(near(c), r.look ? 'Junto ao mar' : 'Trecho mais sinuoso', c);
+  const h = r.profile, hi = h && Math.max(...h);
+  if (h && hi - Math.min(...h) >= 60) add(Math.round(h.indexOf(hi) / (h.length - 1) * last), `Ponto mais alto, a ${hi} m`);
+  const more = seconds.get(r); if (more) add(near(more), 'Outro trecho de curvas', more);
+  add(0, r.loop ? 'Início e fim' : r.from ? `Início, perto de ${esc(r.from)}` : 'Início'); if (!r.loop) add(last, r.to ? `Fim, perto de ${esc(r.to)}` : 'Fim');
+  if (list.length < 3) add(last >> 1, 'Meio do caminho');
+  albums.set(r, list); return list;
+}
+function bento(r, list) {
+  const extra = list.length - 3, small = list.slice(1, 3);
+  return `<div class="bento" data-n="${1 + small.length}"><button class="photo" aria-label="Ampliar foto: ${list[0].text}"><img crossorigin="anonymous" alt="" width="800" height="360" src="${esc(list[0].thumb)}"></button>${small.map((v, i) => `<button class="photo" aria-label="Ampliar foto: ${v.text}${i && extra > 0 ? `. Mais ${extra}` : ''}"><img crossorigin="anonymous" alt="" width="480" height="360" src="${esc(v.thumb)}">${i && extra > 0 ? `<span class="rest">+${extra}</span>` : ''}</button>`).join('')}</div>`;
+}
+const frameOf = ([lat, lon], wide, tall) => { const x = lon * 111319.49, y = Math.log(Math.tan((90 + lat) * Math.PI / 360)) * 6378137, k = 2 * Math.cos(lat * Math.PI / 180); return [x - wide / k, y - tall / k, x + wide / k, y + tall / k].map(v => v.toFixed(1)).join(','); };
+const WMS = `${DGT}?service=WMS&version=1.3.0&request=GetMap&layers=Ortos2018-RGB&styles=&crs=EPSG:3857`;
+const wms = (c, w, h, m) => `${WMS}&bbox=${frameOf(c, m, m * h / w)}&width=${w}&height=${h}&format=image/jpeg`;
+const eox = (c, w, h, m) => `https://tiles.maps.eox.at/wms?service=WMS&version=1.1.1&request=GetMap&layers=s2cloudless_3857&styles=&srs=EPSG:3857&bbox=${frameOf(c, m, m * h / w)}&width=${w}&height=${h}&format=image/jpeg`;
 function aerial(r, wide) {
   const [lat, lon] = bend(r), x = lon * 111319.49, y = Math.log(Math.tan((90 + lat) * Math.PI / 360)) * 6378137, w = wide / 2 / Math.cos(lat * Math.PI / 180), h = w * .45;
   return [x - w, y - h, x + w, y + h].map(v => v.toFixed(1)).join(',');
@@ -403,13 +446,14 @@ const fine = r => `${DGT}?service=WMS&version=1.3.0&request=GetMap&layers=Ortos2
 const coarse = r => `https://tiles.maps.eox.at/wms?service=WMS&version=1.1.1&request=GetMap&layers=s2cloudless_3857&styles=&srs=EPSG:3857&bbox=${aerial(r, 3600)}&width=800&height=360&format=image/jpeg`;
 const photo = r => `<span class="photo"><img crossorigin="anonymous" loading="lazy" alt="" width="800" height="360" src="${esc(mainland(bend(r)) ? fine(r) : coarse(r))}"><span class="mini">${outline(r)}</span>${tags(r)}</span>`;
 const ready = new Set();   // fotos já carregadas: voltam sem piscar
-function watchPhoto(el, r) {
-  const img = el.querySelector('.photo img'); if (ready.has(img.src)) { img.loading = 'eager'; img.style.transition = 'none'; img.classList.add('in'); return; }
-  const swap = () => { if (img.src !== coarse(r)) img.src = coarse(r); else img.remove(); };
+const watchPhoto = (el, r) => watchShot(el.querySelector('.photo img'), coarse(r));
+function watchShot(img, spare) {
+  if (ready.has(img.src)) { img.loading = 'eager'; img.style.transition = 'none'; img.classList.add('in'); return; }
+  const swap = () => { if (img.src !== spare) img.src = spare; else img.remove(); };
   img.onerror = swap;
   img.onload = () => {   // fora da cobertura vem uma imagem lisa, de uma cor só
     img.classList.add('in');
-    if (img.src === coarse(r)) return ready.add(img.src);
+    if (img.src === spare) return ready.add(img.src);
     const c = document.createElement('canvas'); c.width = c.height = 8;
     const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 8, 8);
     const d = g.getImageData(0, 0, 8, 8).data; let lo = 255, hi = 0;
@@ -440,7 +484,7 @@ function render() {
     return it;
   });
   $('list').hidden = !!open || !list.length; $('detail').hidden = !open;
-  $('detail').replaceChildren(...open ? details(open) : []); frame();
+  landing(); $('detail').replaceChildren(...open ? details(open) : []); frame();
   sheet(); group(); mark(active); spread(); bloom();
   queueMicrotask(() => settle(old));   // depois que quem chamou acertou a rolagem
 }
@@ -458,7 +502,8 @@ function glance() {   // onde as coisas estavam antes de redesenhar
 function glide(el, from) {   // a foto sai de onde estava e encaixa no lugar novo
   const to = el.getBoundingClientRect(); if (!from || !to.width) return;
   el.classList.add('lift');
-  move(el, { transform: `translateY(${from.top - to.top}px) scale(${from.width / to.width},${from.height / to.height})`, transformOrigin: '0 0' }, 520).onfinish = () => el.classList.remove('lift');
+  const k = Math.max(from.width / to.width, from.height / to.height), ix = (to.width - from.width / k) / 2, iy = (to.height - from.height / k) / 2;   // recorta em vez de esticar
+  el.animate([{ transform: `translate(${from.left + from.width / 2 - to.left - to.width / 2}px,${from.top + from.height / 2 - to.top - to.height / 2}px) scale(${k})`, clipPath: `inset(${iy}px ${ix}px round ${14 / k}px)` }, { transform: 'none', clipPath: 'inset(0px 0px round 14px)' }], { duration: 520, easing: SPRING, fill: 'backwards' }).onfinish = () => el.classList.remove('lift');
 }
 function settle(old) {
   if (open && old?.open !== open) {
@@ -468,7 +513,8 @@ function settle(old) {
   if (!old || docked()) return;
   if (open) {   // abriu: a foto do cartão vira a do detalhe e o resto entra em seguida
     if (old.open === open) return;
-    const [photo, ...rest] = $('detail').children;
+    const [grid, ...rest] = $('detail').children, [photo, ...small] = grid.children;
+    small.forEach((el, i) => move(el, { opacity: 0, transform: 'scale(.86)' }, 460, 120 + i * 60));
     glide(photo, old.rows.get(open.pts)?.photo);
     rest.forEach((el, i) => move(el, { opacity: 0, transform: 'translateY(18px)' }, 460, 50 + i * 35));
     return;
@@ -575,7 +621,9 @@ map.on('moveend', () => { if (aim && map.getZoom() === aim.z && map.project(aim.
   if (!open) { group(); mark(active); } spread(); if (!open) bloom(); });   // vale também para o zoom
 
 let before = null;   // onde o mapa estava antes de abrir uma estrada
+let prior = null;   // altura da folha antes de abrir, para voltar a ela
 function pick(r) {
+  if (!open) prior = level;
   if (!open) before = roaming ? aim ? [aim.c, aim.z] : [map.getCenter(), map.getZoom()] : null;
   active = open = r; ghost?.remove(); render();
   $('body').scrollTop = 0;
@@ -584,7 +632,7 @@ function pick(r) {
   $('back').focus({ preventScroll: true, focusVisible: false });
 }
 function closeDetail() {
-  const it = items.find(i => i.r === open); open = null; ghost?.remove(); render();
+  const it = items.find(i => i.r === open); open = null; ghost?.remove(); if (!wide.matches && level === 'full' && prior) level = prior; render();
   const row = items.find(i => i.r === it?.r)?.row;
   row?.scrollIntoView({ block: 'center' }); row?.focus({ preventScroll: true, focusVisible: false });
   if (before && roaming) fly(...before);
@@ -606,30 +654,83 @@ function details(r) {
   const d = document.createElement('div');
   const four = [[r.loop ? duration(r.minutes) : '~' + duration(minutesOf(r)), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
   const names = { equilibrio: 'Equilíbrio', curvas: 'Mais curvas', vista: 'Mais vista' };
-  d.innerHTML = `${photo(r)}
-    <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1>${about(r)}</div><span class="score" aria-label="nota">${Core.score(r, profile)}</span>
-    ${r.loop ? `<p>${esc(through(r))}</p>` : ''}<p class="reach">${reach(r)}</p></div>
-    ${r.loop ? '' : `<div class="rate">${r.cites ? `<p>${row(fromSites(r))}<span>Recomendada por ${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</span></p>` : ''}
-    <div role="group" aria-label="Sua avaliação"><span>${mine(r) ? 'Sua avaliação' : 'Já dirigiu? Avalie'}</span><span class="pick">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-pressed="${n === mine(r)}" aria-label="${n} estrela${n > 1 ? 's' : ''}" class="${n <= mine(r) ? 'on' : ''}">★</button>`).join('')}</span></div></div>`}
+  const story = [r.loop ? esc(through(r)) + '.' : '', r.nick || r.fame ? esc([r.nick && stretch(r), r.fame].filter(Boolean).join('. ')) + '.' : '',
+    r.fame ? '' : esc(Story.tell(r)),   // sem nada escrito sobre ela, a descrição sai dos dados
+    r.travel && (!me || origin?.at) ? `Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.` : ''].filter(Boolean).map(t => t.replace(/\.\.$/, '.'));
+  const views = shots(r), sky = views.every(v => mainland(v.c)) ? AERIAL : views.some(v => mainland(v.c)) ? `${AERIAL} e ${SENTINEL}` : SENTINEL, rise = chart(r);
+  d.innerHTML = `${bento(r, views)}
+    <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div><span class="score" aria-label="nota">${Core.score(r, profile)}</span><p class="reach">${reach(r)}</p></div>
     <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
-    <ul class="traits">${good.map(t => `<li>${esc(t)}</li>`).join('')}${care.map(t => `<li class="care"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span class="sr">Atenção: </span>${esc(t)}</li>`).join('')}</ul>
-    ${r.travel && (!me || origin?.at) ? `<p class="far">Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.</p>` : ''}${chart(r)}
-    <p class="credit">Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p>
-    <p class="credit">Imagem aérea do trecho mais ${r.look ? 'perto do mar' : 'sinuoso'}: ${mainland(bend(r)) ? AERIAL : SENTINEL}</p>`;
-  d.querySelectorAll('[data-star]').forEach(b => b.onclick = () => {   // tocar na mesma estrela apaga a avaliação
+    ${story.length ? `<section class="story"><h2>Sobre a rota</h2>${story.map(t => `<p>${t}</p>`).join('')}</section>` : ''}
+    ${r.cites ? `<section class="sites"><h2>Recomendada por</h2>${row(fromSites(r))}<p>${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</p></section>` : ''}
+    ${r.loop ? '' : '<section class="rate" role="group" aria-label="Sua avaliação"></section>'}
+    <ul class="traits" aria-label="Características">${good.map(t => `<li>${esc(t)}</li>`).join('')}${care.map(t => `<li class="care"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span class="sr">Atenção: </span>${esc(t)}</li>`).join('')}</ul>
+    ${vector ? aloft(r) : ''}
+    ${rise ? `<section><h2>Altitude</h2>${rise}</section>` : ''}
+    <div class="credits">${r.fame ? '' : '<p class="credit">Descrição gerada a partir dos dados do mapa e do relevo.</p>'}<p class="credit">Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p>
+    <p class="credit">Imagens aéreas: ${sky}</p></div>`;
+  if (!r.loop) rate(d.querySelector('.rate'), r);
+  d.querySelectorAll('.bento button').forEach((b, i, all) => { b.onclick = () => Gallery.open(views, i, n => all[Math.min(n, all.length - 1)]); if (i) watchShot(b.querySelector('img'), views[i].backup); });
+  if (vector) d.querySelector('.aloft .go').onclick = () => takeOff(r);
+  d.querySelector('.reach').onclick = e => { if (e.target.closest('button')) locate(report); };
+  watchPhoto(d, r);
+  explore(d, r);
+  return d.children;
+}
+function rate(el, r) {   // refeita sozinha, para não interromper o sobrevoo
+  el.innerHTML = `<h2>${mine(r) ? 'Sua avaliação' : 'Já dirigiu essa rota?'}</h2><p>${mine(r) ? 'Toque na mesma estrela para apagar.' : 'Dê de 1 a 5 estrelas. Fica só neste aparelho.'}</p><div class="pick">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-pressed="${n === mine(r)}" aria-label="${n} estrela${n > 1 ? 's' : ''}" class="${n <= mine(r) ? 'on' : ''}">★</button>`).join('')}</div>`;
+  el.querySelectorAll('[data-star]').forEach(b => b.onclick = () => {   // tocar na mesma estrela apaga a avaliação
     const n = +b.dataset.star, next = { ...stars };
     if (n === mine(r)) delete next[idOf(r)]; else next[idOf(r)] = { n, name: place(r), ref: r.name || '', at: new Date().toISOString().slice(0, 10) };
     if (!store.set('stars', next)) return toast('Não há espaço para guardar a avaliação neste aparelho.');
     stars = next;
-    $('detail').replaceChildren(...details(r)); $('detail').querySelector(`[data-star="${n}"]`).focus({ preventScroll: true, focusVisible: false });
+    rate(el, r); el.querySelector(`[data-star="${n}"]`).focus({ preventScroll: true, focusVisible: false });
     const old = items.find(i => i.r === r)?.row.querySelector('.title');   // atualiza a linha da lista, que está por baixo
     if (old) { old.parentNode.querySelector('.stars')?.remove(); (old.parentNode.querySelector('.fame') || old).insertAdjacentHTML('afterend', rating(r)); }
   });
-  d.querySelector('.reach').onclick = e => { if (e.target.closest('button')) locate(report); };
-  watchPhoto(d, r);
-  explore(d, r);
-  return d.childNodes;
 }
+// ---------- sobrevoo em 3D ----------
+const GLYPH = { play: '<path d="M8 5.500v13l10.500-6.500Z" fill="currentColor"/>', pause: '<path d="M8.500 6v12M15.500 6v12" stroke-width="3.600"/>', full: '<path d="M14 4.500h5.500V10M10 19.500H4.500V14M19 5l-6 6M5 19l6-6"/>', small: '<path d="M19.500 10H14V4.500M4.500 14H10v5.500M14.500 9.500 20 4M9.500 14.500 4 20"/>' };
+const glyph = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPH[k]}</svg>`;
+function aloft(r) {   // capa: a estrada inteira vista de cima, inclinada
+  const la = r.pts.map(p => p[0]), lo = r.pts.map(p => p[1]), c = [(Math.min(...la) + Math.max(...la)) / 2, (Math.min(...lo) + Math.max(...lo)) / 2], k = Math.cos(c[0] * Math.PI / 180) * 111320;
+  const m = 1.9 * Math.max((Math.max(...lo) - Math.min(...lo)) * k, (Math.max(...la) - Math.min(...la)) * 111320 * 1.5, 1500), at = p => `${(((p[1] - c[1]) * k / m + .5) * 300).toFixed(1)} ${((.5 * 2 / 3 - (p[0] - c[0]) * 111320 / m) * 300).toFixed(1)}`;
+  return `<section class="aloft"><h2>Sobrevoo em 3D</h2><div class="stage"><div class="cover"><img crossorigin="anonymous" loading="lazy" alt="" src="${esc((mainland(c) && m < 6500 ? wms : eox)(c, 720, 480, m))}"${mainland(c) && m < 6500 ? '' : ' class="far"'}><svg viewBox="0 0 300 200" aria-hidden="true"><path d="M${Core.resample(r.pts, Math.max(50, r.len / 200)).map(at).join('L')}"/></svg></div>
+    <button class="go">${glyph('play')}<span>Sobrevoar a estrada</span></button></div></section>`;
+}
+let flight = null, sync = null;   // sync: leva o gráfico de altitude e o ponto do mapa até onde o voo está
+function landing() { flight?.end(); flight = null; }
+function takeOff(r) {
+  landing();
+  const stage = $('detail').querySelector('.stage'), sky = $('sky');
+  stage.classList.add('live', 'loading');
+  stage.insertAdjacentHTML('beforeend', `<div class="flight"><div class="view"></div><p class="wait" role="status">Preparando o voo…</p>
+    <div class="deck"><button class="run" aria-label="Pausar">${glyph('pause')}</button><input type="range" min="0" max="1000" value="0" aria-label="Ponto do sobrevoo"><output></output><button class="grow" aria-label="Tela cheia">${glyph('full')}</button></div>
+    <small>${r.pts.some(mainland) ? 'DGT 2018 · ' : ''}Sentinel-2, EOX · Terrain Tiles</small></div>`);
+  const el = stage.querySelector('.flight'), q = s => el.querySelector(s), slider = q('input');
+  const showing = { ready() { stage.classList.remove('loading'); if (still()) this.state(false); else plane.play(); },
+    fail() { toast('Não consegui carregar o 3D. Verifique a internet e tente de novo.'); landing(); },
+    move(f) { slider.value = f * 1000; slider.style.setProperty('--at', f * 100 + '%'); const t = `km ${km(f * r.len)}`; if (q('output').textContent !== t) { q('output').textContent = t; slider.setAttribute('aria-valuetext', t); } sync?.(f); },
+    state(on) { q('.run').innerHTML = glyph(on ? 'pause' : 'play'); q('.run').setAttribute('aria-label', on ? 'Pausar' : 'Continuar'); } };
+  let plane;
+  try {
+    plane = Flight.start(q('.view'), r, { color: getComputedStyle(document.documentElement).getPropertyValue('--hot').trim(), on: showing,
+      photos: { far: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg', near: r.pts.some(mainland) && `${WMS}&bbox={bbox-epsg-3857}&width=512&height=512&transparent=true&format=image/vnd.jpeg-png` } });
+  } catch { stage.classList.remove('live', 'loading'); el.remove(); return toast('Este aparelho não conseguiu abrir o 3D.'); }
+  q('.run').onclick = () => plane.playing ? plane.pause() : plane.play();
+  slider.oninput = () => plane.seek(slider.value / 1000);
+  const size = big => {
+    if (big) { sky.append(el); sky.showModal(); } else { stage.append(el); if (sky.open) sky.close(); }
+    q('.grow').innerHTML = glyph(big ? 'small' : 'full'); q('.grow').setAttribute('aria-label', big ? 'Sair da tela cheia' : 'Tela cheia');
+    plane.free(big); plane.resize(); if (!still()) el.animate([{ opacity: .2, scale: big ? .94 : 1.04 }, {}], { duration: 380, easing: SPRING });
+  };
+  q('.grow').onclick = () => size(!sky.open);
+  sky.oncancel = e => { e.preventDefault(); size(false); };
+  const seen = new IntersectionObserver(([e]) => { if (!e.isIntersecting && !sky.open) plane.pause(); });   // fora da tela, para de gastar bateria
+  seen.observe(stage);
+  flight = { r, seek: f => plane.seek(f), pause: () => plane.pause(), plane, end() { seen.disconnect(); if (sky.open) sky.close(); plane.remove(); el.remove(); stage.classList.remove('live', 'loading'); } };
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) flight?.pause(); });
 // Quanto falta até o início: estimado pela linha reta, no aparelho, sem mandar a posição a ninguém
 function reach(r) {
   const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.500S5 15.300 5 9.700a7 7 0 0 1 14 0c0 5.600-7 11.800-7 11.800Z"/><circle cx="12" cy="9.700" r="2.300"/></svg>';
@@ -640,7 +741,7 @@ function reach(r) {
 // Botões do topo e ação principal: ficam fora da rolagem, sempre à vista
 function frame() {
   const r = open; $('bar').hidden = $('cta').hidden = !r; $('find').hidden = $('filters').hidden = $('tabs').hidden = !!r && !wide.matches;
-  $('name').textContent = r ? place(r) : '';
+  document.body.classList.toggle('page', paged()); $('name').textContent = r ? place(r) : '';
   if (!r) return;
   const on = saved.some(x => idOf(x) === idOf(r)); $('save').setAttribute('aria-pressed', on);
   $('save').title = 'Salvar'; $('save').setAttribute('aria-label', 'Salvar');
@@ -686,7 +787,7 @@ function chart(r) {
     <input type="range" min="0" max="1000" value="0" aria-label="Altitude ao longo da estrada"></div><p class="read">Altitude de ${lo} a ${hi} m. Deslize no gráfico para ver o ponto no mapa.</p>`;
 }
 function explore(d, r) {
-  const input = d.querySelector('.chart input');
+  const input = d.querySelector('.chart input'); sync = null;
   if (!input) return;
   const line = Core.resample(r.pts, 100), bar = d.querySelector('.chart i'), read = d.querySelector('.read');
   const show = f => {
@@ -695,8 +796,10 @@ function explore(d, r) {
     ghost ||= L.circleMarker(p, { radius: 8, className: 'ghost', color: '#fff', weight: 3, fillColor: '#15201c', fillOpacity: 1, interactive: false });
     ghost.setLatLng(p.slice(0, 2)).addTo(map).bringToFront();
   };
-  input.oninput = () => show(input.value / 1000);
-  input.onpointermove = e => { if (e.pointerType === 'mouse') { const b = input.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)); input.value = f * 1000; show(f); } };
+  sync = f => { input.value = f * 1000; show(f); };
+  const lead = f => { if (flight?.plane.begun) { flight.pause(); flight.seek(f); } else show(f); };   // com o 3D aberto, o gráfico conduz o voo
+  input.oninput = () => lead(input.value / 1000);
+  input.onpointermove = e => { if (e.pointerType === 'mouse') { const b = input.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)); if (flight?.plane.begun) return; input.value = f * 1000; show(f); } };
 }
 const duration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`;
 // Sem origem, o Maps parte de onde a pessoa está. O app aceita 9 paradas; o Maps no navegador do celular, só 3.
