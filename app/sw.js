@@ -1,5 +1,5 @@
 // Rede primeiro (para receber versões novas), cópia guardada quando não há sinal.
-const CACHE = 'curvas-9';
+const CACHE = 'curvas-10';
 const SHELL = ['./', 'style.css', 'mapstyle.js', 'core.js', 'catalog.js', 'cluster.js', 'loop.js', 'app.js', 'manifest.webmanifest', 'icon-180.png',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js',

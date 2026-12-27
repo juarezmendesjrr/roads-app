@@ -24,18 +24,25 @@ try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('
 </head>
 <body>
 <div id="map"></div>
+<header id="head">
+<p id="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 4c-3 2.500-10 1-10 5s10 2.500 10 6.500S9.500 17.500 8 20.500"/></svg>Curvas</p>
 <form id="find" role="search">
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
   <input id="q" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Cidade, lugar ou estrada" aria-label="Buscar cidade, lugar ou estrada" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
   <button type="button" id="clear" aria-label="Limpar busca" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
   <ul id="hits" role="listbox" aria-label="Sugestões" hidden></ul>
 </form>
+
+<nav id="tabs" aria-label="Seções">
+  <button id="explore" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="m15.500 8.500-2 5-5 2 2-5Z"/></svg><span>Explorar</span></button>
+  <button id="saved" aria-pressed="false" title="Rotas salvas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.500S3.500 15.500 3.500 9.300A4.600 4.600 0 0 1 12 6.900a4.600 4.600 0 0 1 8.500 2.400c0 6.200-8.500 11.200-8.500 11.200Z"/></svg><span>Salvos</span></button>
+</nav>
+</header>
 <div id="filters" role="group" aria-label="Filtros">
   <label class="chip"><span></span><select id="profile" aria-label="O que você procura"><option value="equilibrio">Equilíbrio</option><option value="curvas">Mais curvas</option><option value="vista">Mais vista</option></select></label>
   <button class="chip" id="kinds" popovertarget="types"><span>Tipo</span></button>
   <label class="chip"><span></span><select id="hours" aria-label="Estradas ou circuito"><option value="0">Estradas</option><option value="1">Circuito de 1 h</option><option value="2">Circuito de 2 h</option><option value="3">Circuito de 3 h</option><option value="4">Circuito de 4 h</option></select></label>
   <label class="chip"><span></span><select id="radius" aria-label="Distância máxima"><option value="0">Qualquer distância</option><option value="15">Até 15 km</option><option value="30">Até 30 km</option><option value="50">Até 50 km</option><option value="100">Até 100 km</option><option value="200">Até 200 km</option></select></label>
-  <button class="chip" id="saved" aria-pressed="false">Salvas</button>
 </div>
 <button id="here" class="chip">Buscar nesta área</button>
 <div id="tools">
@@ -54,11 +61,15 @@ try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('
 </div>
 <div id="types" popover><fieldset><legend>Mostrar só rotas com</legend></fieldset><button class="btn" id="anykind">Limpar</button></div>
 <main id="panel">
-  <div id="grip"><button id="handle" aria-label="Mudar a altura da lista"></button><p id="status" role="status"></p>
+  <div id="grip"><button id="handle" aria-label="Mudar a altura da lista"></button>
+    <div id="bar" hidden><button id="back" aria-label="Voltar para a lista" title="Voltar para a lista"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4.500m6.500-7-7 7 7 7"/></svg></button><b id="name"></b><button id="save" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.500S3.500 15.500 3.500 9.300A4.600 4.600 0 0 1 12 6.900a4.600 4.600 0 0 1 8.500 2.400c0 6.200-8.500 11.200-8.500 11.200Z"/></svg></button><button id="share" aria-label="Compartilhar" title="Compartilhar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3.500m-4 4 4-4 4 4M7 11H5v9.500h14V11h-2"/></svg></button><button id="gpx" aria-label="Baixar GPX" title="Baixar GPX"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.500V15m-4.500-4.500L12 15l4.500-4.500M4.500 20.500h15"/></svg></button></div>
+    <p id="status" role="status"></p>
     <label id="order" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m-3.5-3.5L8 19l3.5-3.5M16 19V5m-3.5 3.5L16 5l3.5 3.5"/></svg><span></span><select id="sort" aria-label="Ordenar a lista por"></select></label>
     <button id="toggle" aria-controls="body"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button></div>
   <div id="body"><button id="near" class="btn primary" hidden>Buscar perto de mim</button><button id="all" class="btn primary" hidden>Ver Portugal inteiro</button><ol id="list"></ol><button id="more" class="btn" hidden>Mostrar mais</button><section id="detail" hidden></section></div>
+  <div id="cta" hidden></div>
 </main>
+<p id="toast" role="status" hidden></p>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>

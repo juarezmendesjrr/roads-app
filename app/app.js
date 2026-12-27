@@ -5,10 +5,12 @@ const store = {
 };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const km = m => (m / 1000).toFixed(1).replace('.', ',');
-const say = t => $('status').textContent = t;
+const tell = t => $('status').textContent = t;
+const say = t => { tell(t); if (docked()) toast(t, /…$|segundos/.test(t) ? 60000 : 5000); };   // com a lista recolhida, o recado aparece sobre o mapa
 
 const firstTime = !store.get('view', null), view = store.get('view', { c: [39.7, -8.1], z: 7 });
 const map = L.map('map', { zoomControl: false, minZoom: 4 }).setView(view.c, view.z);
+map.attributionControl.setPrefix(false);
 map.createPane('base').style.zIndex = 200; map.createPane('shade').style.zIndex = 210; map.createPane('names').style.zIndex = 220;
 map.on('moveend', () => { const c = map.getCenter(); store.set('view', { c: [c.lat, c.lng], z: map.getZoom() }); });
 
@@ -124,6 +126,7 @@ async function relief(list) {
 const busy = on => {
   document.body.classList.toggle('busy', on);
   document.querySelectorAll('#me, #here, #filters select').forEach(b => b.disabled = on);
+  if (!on && /…$|segundos/.test($('toast').textContent)) $('toast').hidden = true;
 };
 async function fetchArea(s, w, n, e, kinds) {
   const box = [s, w, n, e].map(x => x.toFixed(4)).join(',');
@@ -144,7 +147,7 @@ async function searchNear(p) {
   const km = +$('radius').value;
   if (Catalog.covers(p)) {
     if (km) return run('Procurando estradas…', NONE, async () => Catalog.near(p, km));
-    if (level === 'peek' || level === 'bar') sheet('half');
+    if (level === 'bar') sheet('half');
     center(p, 10); return roam();
   }
   await search(around(p, Math.min(km || 20, 20)));   // na hora, mais que isso é pesado demais
@@ -235,53 +238,104 @@ function ranked(p, by = sort) {   // da melhor para a pior; guardada, porque a l
 }
 // O mapa ocupa a tela toda: a parte livre é a que não está atrás do painel nem dos filtros
 const wide = matchMedia('(min-width:800px),(orientation:landscape) and (min-width:600px)');
-const free = () => wide.matches ? level === 'bar' ? { l: 24, t: 140, r: 76, b: 24 } : { l: $('panel').offsetWidth + 32, t: 76, r: 76, b: 24 } : { l: 24, t: 128, r: 24, b: Math.min(sheetHeight(), innerHeight * .55) + 28 };
-let moving = false;   // o próprio app moveu o mapa
-const quietly = work => { moving = true; try { work(); } finally { moving = false; } };
-const fit = list => quietly(() => { const f = free(); map.fitBounds(L.latLngBounds(list.flatMap(latlng)), { paddingTopLeft: [f.l, f.t], paddingBottomRight: [f.r, f.b], maxZoom: 15, animate: false }); });
+const free = () => wide.matches ? level === 'bar' ? { l: 24, t: 170, r: 76, b: 24 } : { l: $('panel').offsetWidth + 32, t: 140, r: 76, b: 24 } : { l: 24, t: safeTop() + 28, r: 72, b: Math.min(sheetHeight(), innerHeight * .62) + 32 };
+// Câmera: o mapa voa até o destino. Enquanto voa, `aim` guarda para onde vai, e as contas usam o destino, não o caminho
+const reduced = matchMedia('(prefers-reduced-motion:reduce)'), still = () => reduced.matches || document.hidden;
+let moving = false, aim = null;   // moving: o próprio app moveu o mapa
+function fly(c, z, { jump, loud } = {}) {   // jump: sem animação; loud: conta como movimento da pessoa e atualiza a lista
+  c = L.latLng(c); moving = !loud;
+  const off = map.project(c, z).distanceTo(map.project(map.getCenter(), z)), dz = Math.abs(z - map.getZoom());
+  if (jump || still() || off < 2 && !dz) { land(); map.setView(c, z, { animate: false }); moving = false; return; }
+  const near = off / 2 ** Math.max(0, z - map.getZoom()) / Math.max(innerWidth, 500);
+  if (dz >= 1) document.body.classList.add('flying');   // as linhas engrossariam junto com o zoom: somem e voltam na chegada
+  aim = { c, z }; map.flyTo(c, z, { duration: Math.min(1.25, .5 + near * .35 + dz * .09) });
+}
+let arrive = null;   // o que fazer quando o mapa chegar
+function land() { aim = null; document.body.classList.remove('flying'); const then = arrive; arrive = null; then?.(); }
+function grabMap() {   // a pessoa pegou o mapa no meio do voo: ele para onde está
+  if (!aim) return;
+  land(); moving = false; map._moveEnd(true); map.stop();
+}
+for (const e of ['pointerdown', 'wheel', 'keydown']) map.getContainer().addEventListener(e, grabMap, { capture: true, passive: true });
+const frameTo = (bounds, maxZoom, jump) => { const f = free(), v = map._getBoundsCenterZoom(L.latLngBounds(bounds), { paddingTopLeft: L.point(f.l, f.t), paddingBottomRight: L.point(f.r, f.b), maxZoom }); fly(v.center, v.zoom, { jump }); };
+const fit = (list, jump) => frameTo(list.flatMap(latlng), 15, jump);
 function visible() {
-  const f = free(), s = map.getSize(), ll = (x, y) => map.containerPointToLatLng([x, y]);
+  const f = free(), s = map.getSize(), ll = (x, y) => aim ? map.unproject(map.project(aim.c, aim.z).subtract(s.divideBy(2)).add([x, y]), aim.z) : map.containerPointToLatLng([x, y]);
   const a = ll(f.l, f.t), b = ll(s.x - f.r, s.y - f.b), c = ll((f.l + s.x - f.r) / 2, (f.t + s.y - f.b) / 2);
   return { box: [b.lat, a.lng, a.lat, b.lng], c: [c.lat, c.lng] };
 }
 
-// ---------- folha do celular: cartões, metade da tela ou lista inteira ----------
-let level = 'peek';
-const sheetHeight = () => wide.matches ? 0 : level === 'bar' ? 66 : level === 'full' ? innerHeight - $('filters').getBoundingClientRect().bottom : level === 'half' ? Math.round(innerHeight * .54) : shown().length ? 256 : 150;
+// ---------- folha: recolhida (painel flutuante), parte da tela ou lista inteira ----------
+let level = wide.matches ? 'half' : 'bar';
+const docked = () => !wide.matches && level === 'bar';
+const safeTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe')) || 0;
+// recolhida cabem só alça (22), busca (56), filtros (46) e seções (74); com uma estrada aberta, alça, botões (52) e ação (76)
+const dock = () => 22 + (open ? 52 + 76 : 56 + (showSaved ? 0 : 46) + 74);
+const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight - safeTop() - 8 : Math.round(innerHeight * .62);
+const sheetHeight = () => wide.matches ? 0 : sizeOf(level);
+function shape(h) {   // a forma acompanha a altura: solta e de vidro embaixo, encostada e opaca ao abrir
+  const at = document.documentElement.style;
+  at.setProperty('--sheet', h + 'px'); at.setProperty('--open', wide.matches ? 1 : Math.max(0, Math.min(1, (h - dock()) / (sizeOf('half') - dock()))).toFixed(3));
+}
 function sheet(l = level) {
-  const changed = l !== level; level = l;
+  level = l;
   const shut = l === 'bar';
   $('toggle').setAttribute('aria-expanded', !shut); $('toggle').title = shut ? 'Abrir lista' : 'Fechar lista'; $('toggle').setAttribute('aria-label', $('toggle').title);
-  if (changed) report();
+  $('handle').setAttribute('aria-label', shut ? 'Abrir a lista' : 'Recolher a lista'); $('handle').setAttribute('aria-expanded', !shut);
   document.body.dataset.sheet = l;
-  document.documentElement.style.setProperty('--sheet', sheetHeight() + 'px');
-  if (changed && l === 'peek' && !wide.matches) toCard(active || shown()[0]);
+  if (watch === null) shape(sheetHeight());
 }
-const LEVELS = ['bar', 'peek', 'half', 'full'];
-$('toggle').onclick = () => { sheet(level === 'bar' ? 'half' : 'bar'); if (level !== 'bar' && active) items.find(i => i.r === active)?.li.scrollIntoView({ block: 'nearest' }); };
+const LEVELS = ['bar', 'half', 'full'];
+$('toggle').onclick = () => sheet(level === 'bar' ? 'half' : 'bar');
+$('handle').onclick = () => sheet(level === 'bar' ? 'half' : 'bar');
+let drag = null;
+const dragStart = y => { drag = { from: $('panel').offsetHeight, y0: y, last: y, speed: 0, h: 0, on: false }; };
+function dragMove(y) {
+  drag.speed = drag.speed * .4 + (y - drag.last) * .6; drag.last = y;
+  if (!drag.on) { drag.on = true; document.documentElement.classList.add('dragging'); if (document.activeElement === q) q.blur(); }
+  const max = sizeOf('full'), h = drag.from + drag.y0 - y;
+  drag.h = h > max ? max + (h - max) * .15 : h < dock() ? dock() - (dock() - h) * .25 : h;   // resiste nas pontas
+  shape(drag.h);
+}
+function dragEnd() {
+  const d = drag; drag = null;
+  if (!d?.on) return;
+  document.documentElement.classList.remove('dragging');
+  const sizes = LEVELS.map(sizeOf);
+  let i = sizes.map(s => Math.abs(s - d.h)).reduce((b, x, k, a) => x < a[b] ? k : b, 0);
+  if (Math.abs(d.speed) > 4) { i = d.speed < 0 ? sizes.findIndex(s => s > d.h) : sizes.findLastIndex(s => s < d.h); if (i < 0) i = d.speed < 0 ? 2 : 0; }
+  sheet(LEVELS[i]);
+}
+// Dá para puxar por qualquer ponto do topo, inclusive busca e filtros: só vira arrasto depois de alguns pixels
 $('grip').onpointerdown = e => {
-  if (wide.matches || e.button || e.target.closest('#toggle,#order')) return;
-  const from = sheetHeight(), y0 = e.clientY; let h = from, last = y0, speed = 0, moved = false;
-  $('grip').setPointerCapture(e.pointerId);
-  $('grip').onpointermove = m => {
-    speed = m.clientY - last; last = m.clientY;
-    if (Math.abs(m.clientY - y0) > 6) moved = true;
-    if (!moved) return;
-    document.body.classList.add('dragging');
-    h = Math.max(60, Math.min(innerHeight * .9, from + y0 - m.clientY));
-    document.documentElement.style.setProperty('--sheet', h + 'px');
-  };
-  $('grip').onpointerup = $('grip').onpointercancel = () => {
-    $('grip').onpointermove = $('grip').onpointerup = $('grip').onpointercancel = null;
-    document.body.classList.remove('dragging');
-    if (!moved) return sheet(level === 'half' ? 'full' : 'half');
-    const was = level, sizes = LEVELS.map(l => { level = l; return sheetHeight(); }); level = was;
-    let i = sizes.map(s => Math.abs(s - h)).reduce((b, d, k, a) => d < a[b] ? k : b, 0);
-    if (Math.abs(speed) > 5) i = speed < 0 ? sizes.findIndex(s => s > h) : sizes.findLastIndex(s => s < h);
-    sheet(LEVELS[i < 0 ? (speed < 0 ? 3 : 0) : i]);
-  };
+  if (wide.matches || e.button || !e.isPrimary) return;
+  pulled = { x: e.clientX, id: e.pointerId }; dragStart(e.clientY);
 };
-$('handle').onclick = e => { if (!e.detail) sheet(LEVELS[(LEVELS.indexOf(level) + 1) % 4]); };   // teclado; o toque é tratado acima
+let pulled = null;
+addEventListener('pointermove', m => {   // na janela: num gesto rápido o primeiro movimento já cai fora da folha
+  if (!pulled || !drag || m.pointerId !== pulled.id) return;
+  const dy = Math.abs(m.clientY - drag.y0);
+  if (!drag.on) {
+    if (dy < 7 || dy < Math.abs(m.clientX - pulled.x)) return;
+    $('grip').setPointerCapture(m.pointerId); $('grip').addEventListener('click', swallow, true);
+  }
+  dragMove(m.clientY);
+});
+const swallow = e => { e.stopPropagation(); e.preventDefault(); };   // soltar o dedo não aciona o botão que estava embaixo
+for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => {
+  if (!pulled) return;
+  pulled = null; dragEnd(); setTimeout(() => $('grip').removeEventListener('click', swallow, true), 60);
+});
+// No começo da lista, puxar para baixo recolhe
+let touch = null;
+$('body').addEventListener('touchstart', e => { touch = !wide.matches && e.touches.length === 1 && !e.target.closest('.chart') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, mine: null } : null; }, { passive: true });
+$('body').addEventListener('touchmove', e => {
+  if (!touch) return;
+  const dx = e.touches[0].clientX - touch.x, dy = e.touches[0].clientY - touch.y;
+  if (touch.mine === null) { touch.mine = $('body').scrollTop <= 0 && dy > 0 && dy > Math.abs(dx); if (touch.mine) dragStart(touch.y); }
+  if (touch.mine) { e.preventDefault(); dragMove(e.touches[0].clientY); }
+}, { passive: false });
+for (const e of ['touchend', 'touchcancel']) $('body').addEventListener(e, () => { if (touch?.mine) dragEnd(); touch = null; });
 
 let pinned = null;   // estrada escolhida na busca: aparece mesmo fora das 10 melhores
 const shown = () => showSaved ? order(saved, profile) : pinned ? [pinned, ...ranked(profile).filter(r => idOf(r) !== idOf(pinned)).slice(0, limit)] : ranked(profile).slice(0, limit);
@@ -307,19 +361,18 @@ function outline(r) {   // a silhueta da estrada faz o papel da foto
 
 function report() {
   const list = shown();
-  if (level === 'bar') say(open ? place(open) : list.length ? `${list.length} ${list[0].loop ? 'circuito' : 'estrada'}${list.length > 1 ? 's' : ''} na lista` : 'Lista de estradas');
-  else if (open) say('');
-  else if (showSaved) say(list.length ? 'Suas estradas salvas neste aparelho.' : 'Abra uma estrada e toque em Salvar para guardá-la aqui.');
-  else if (list[0]?.loop) say(`${list.length > 1 ? list.length + ' circuitos' : 'Um circuito'} para cerca de ${list[0].asked} h, ${list[0].travel ? 'já contando a ida e a volta' : 'saindo e voltando ao mesmo ponto'}. Tempo estimado, sem trânsito.`);
-  else if (!list.length && roads.length) say('Nenhuma rota com esses tipos aqui. Tire um tipo ou afaste o mapa.');
-  else if (roaming && list.length && !pinned) { const n = ranked(profile).length; say(n > 1 ? `${n} estradas nesta parte do mapa` : 'Uma estrada nesta parte do mapa'); }
-  else if (roaming && !list.length && !open) say('Nenhuma estrada boa nesta parte do mapa. Afaste ou leve o mapa para outra zona.');
-  else if (list.length) say(pinned && !showSaved && list.length > 1 ? `${place(pinned)} e outras ao redor` : list.length > 1 ? `${ranked(profile).length} estradas nesta busca` : 'Uma estrada boa nesta busca. Nota de 0 a 100.');
-  else say('Busque um lugar acima, comece pela sua posição ou leve o mapa até uma zona de serra.');
+  if (open) tell('');
+  else if (showSaved) tell(list.length ? 'Suas rotas salvas neste aparelho' : 'Abra uma rota e toque no coração para guardá-la aqui.');
+  else if (list[0]?.loop) tell(`${list.length > 1 ? list.length + ' circuitos' : 'Um circuito'} para cerca de ${list[0].asked} h, ${list[0].travel ? 'já contando a ida e a volta' : 'saindo e voltando ao mesmo ponto'}. Tempo estimado, sem trânsito.`);
+  else if (!list.length && roads.length) tell('Nenhuma rota com esses tipos aqui. Tire um tipo ou afaste o mapa.');
+  else if (roaming && list.length && !pinned) { const n = ranked(profile).length; tell(n > 1 ? `${n} estradas nesta parte do mapa` : 'Uma estrada nesta parte do mapa'); }
+  else if (roaming && !list.length) tell('Nenhuma estrada boa nesta parte do mapa. Afaste ou leve o mapa para outra zona.');
+  else if (list.length) tell(pinned && list.length > 1 ? `${place(pinned)} e outras ao redor` : list.length > 1 ? `${ranked(profile).length} estradas nesta busca` : 'Uma estrada boa nesta busca. Nota de 0 a 100.');
+  else tell('Busque um lugar, comece pela sua posição ou leve o mapa até uma zona de serra.');
   $('near').hidden = list.length > 0 || roads.length > 0 || showSaved || !!open;
   $('all').hidden = !(roaming && Catalog.size && !list.length && !showSaved && !open);
   if (!$('all').hidden) $('near').hidden = true;
-  $('order').hidden = !!open || level === 'bar' || list.length < 2;
+  $('order').hidden = !!open || list.length < 2;
   const text = sort === 'perto' && origin?.at ? 'Mais perto do lugar buscado' : SORTS[sort][0];
   $('order').querySelector('span').textContent = text; $('sort').value = sort;
   const rest = showSaved ? 0 : ranked(profile).length - limit;
@@ -345,23 +398,25 @@ const mainland = ([a, b]) => a > 36.9 && a < 42.2 && b > -9.6 && b < -6.15;
 const fine = r => `${DGT}?service=WMS&version=1.3.0&request=GetMap&layers=Ortos2018-RGB&styles=&crs=EPSG:3857&bbox=${aerial(r, 560)}&width=800&height=360&format=image/jpeg`;
 const coarse = r => `https://tiles.maps.eox.at/wms?service=WMS&version=1.1.1&request=GetMap&layers=s2cloudless_3857&styles=&srs=EPSG:3857&bbox=${aerial(r, 3600)}&width=800&height=360&format=image/jpeg`;
 const photo = r => `<span class="photo"><img crossorigin="anonymous" loading="lazy" alt="" width="800" height="360" src="${esc(mainland(bend(r)) ? fine(r) : coarse(r))}"><span class="mini">${outline(r)}</span>${tags(r)}</span>`;
+const ready = new Set();   // fotos já carregadas: voltam sem piscar
 function watchPhoto(el, r) {
-  const img = el.querySelector('.photo img'), swap = () => { if (img.src !== coarse(r)) img.src = coarse(r); else img.remove(); };
+  const img = el.querySelector('.photo img'); if (ready.has(img.src)) { img.loading = 'eager'; img.style.transition = 'none'; img.classList.add('in'); return; }
+  const swap = () => { if (img.src !== coarse(r)) img.src = coarse(r); else img.remove(); };
   img.onerror = swap;
   img.onload = () => {   // fora da cobertura vem uma imagem lisa, de uma cor só
     img.classList.add('in');
-    if (img.src === coarse(r)) return;
+    if (img.src === coarse(r)) return ready.add(img.src);
     const c = document.createElement('canvas'); c.width = c.height = 8;
     const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 8, 8);
     const d = g.getImageData(0, 0, 8, 8).data; let lo = 255, hi = 0;
     for (let i = 0; i < d.length; i += 4) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
-    if (hi - lo < 4) swap();
+    if (hi - lo < 4) swap(); else ready.add(img.src);
   };
 }
 let items = [];   // o que está na tela: estrada, linhas, etiqueta e botão da lista
 function render() {
-  const list = shown();
-  $('saved').setAttribute('aria-pressed', showSaved);
+  const old = glance(), list = shown();
+  $('saved').setAttribute('aria-pressed', showSaved); $('explore').setAttribute('aria-pressed', !showSaved); document.body.classList.toggle('saved', showSaved);
   if (active && !list.includes(active)) active = open = null;
   report();
   layers.clearLayers(); $('list').innerHTML = '';
@@ -374,15 +429,83 @@ function render() {
       <span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span></button>`;
     watchPhoto(li, r);
     const it = { r, back, line, pill, li, row: li.firstChild };
-    line.on('click', () => fromMap(r)); pill.on('click', () => fromMap(r));
+    line.on('click', () => pick(r)); pill.on('click', () => pick(r));
     it.row.onclick = () => pick(r);
     if (matchMedia('(hover:hover)').matches) { it.row.onmouseenter = () => mark(r); it.row.onmouseleave = () => mark(null); }
     $('list').append(li);
     return it;
   });
   $('list').hidden = !!open || !list.length; $('detail').hidden = !open;
-  $('detail').replaceChildren(...open ? details(open) : []);
-  sheet(); group(); mark(active); spread();
+  $('detail').replaceChildren(...open ? details(open) : []); frame();
+  sheet(); group(); mark(active); spread(); bloom();
+  queueMicrotask(() => settle(old));   // depois que quem chamou acertou a rolagem
+}
+// ---------- movimento ----------
+const SPRING = CSS.supports('transition-timing-function', 'linear(0,1)') ? getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() : 'cubic-bezier(.2,.9,.25,1)';
+const move = (el, from, ms = 480, delay = 0) => el.animate([from, {}], { duration: ms, delay, easing: SPRING, fill: 'backwards' });
+let stage = null;   // a estrada que estava aberta no último desenho
+function glance() {   // onde as coisas estavam antes de redesenhar
+  const was = { open: stage, rows: new Map() }; stage = open;
+  if (still() || docked()) return null;
+  if (was.open) was.photo = $('detail').querySelector('.photo')?.getBoundingClientRect();
+  else { const b = $('body').getBoundingClientRect(); for (const it of items) { const r = it.li.getBoundingClientRect(); if (r.bottom > b.top && r.top < b.bottom) was.rows.set(it.r.pts, { top: r.top, photo: it.li.querySelector('.photo').getBoundingClientRect() }); } }
+  return was;
+}
+function glide(el, from) {   // a foto sai de onde estava e encaixa no lugar novo
+  const to = el.getBoundingClientRect(); if (!from || !to.width) return;
+  el.classList.add('lift');
+  move(el, { transform: `translateY(${from.top - to.top}px) scale(${from.width / to.width},${from.height / to.height})`, transformOrigin: '0 0' }, 520).onfinish = () => el.classList.remove('lift');
+}
+function settle(old) {
+  if (open && old?.open !== open) {
+    const r = open, draw = () => { if (open === r) trace(items.find(i => i.r === r)?.line._path); };
+    if (aim) arrive = draw; else draw();
+  }
+  if (!old || docked()) return;
+  if (open) {   // abriu: a foto do cartão vira a do detalhe e o resto entra em seguida
+    if (old.open === open) return;
+    const [photo, ...rest] = $('detail').children;
+    glide(photo, old.rows.get(open.pts)?.photo);
+    rest.forEach((el, i) => move(el, { opacity: 0, transform: 'translateY(18px)' }, 460, 50 + i * 35));
+    return;
+  }
+  const b = $('body').getBoundingClientRect(); let fresh = 0;
+  for (const it of items) {
+    const r = it.li.getBoundingClientRect();
+    if (r.top > b.bottom) break;
+    if (r.bottom < b.top) continue;
+    const was = old.rows.get(it.r.pts);
+    if (old.open?.pts === it.r.pts) { glide(it.li.querySelector('.photo'), old.photo); move(it.row.children[1], { opacity: 0 }, 300, 120); }   // fechou: o caminho de volta
+    else if (old.open) move(it.li, { opacity: 0 }, 300, 60);
+    else if (was) { if (Math.abs(was.top - r.top) > 1) move(it.li, { transform: `translateY(${was.top - r.top}px)` }); }   // reordenou
+    else move(it.li, { opacity: 0, transform: 'translateY(16px)' }, 420, 40 * fresh++);
+  }
+}
+function trace(path) {   // a estrada escolhida se desenha no mapa
+  if (!path || still()) return;
+  path.setAttribute('pathLength', 1); path.classList.add('draw');
+  path.addEventListener('animationend', () => { path.classList.remove('draw'); path.removeAttribute('pathLength'); }, { once: true });
+}
+// Grupos que se dividem: cada um sai do grupo onde estava. Os que se juntam crescem no lugar
+let places0 = new Map(), born = new Map();   // estrada → { at, n } no desenho anterior; estrada → { from, t }
+function bloom() {
+  const now = performance.now(), next = new Map();
+  for (const c of bubbles.all || []) for (const r of c.roads) next.set(r.pts, { at: c.at, n: c.roads.length, z: map.getZoom() });
+  const enter = (el, pts, at) => {
+    const was = places0.get(pts), is = next.get(pts); let b = born.get(pts);
+    if (!el || !is) return;
+    if (!b || now - b.t > 450) {
+      if (!was || was.n === is.n && was.z === is.z || was.n === 1 && is.n === 1) return;
+      b = { t: now, from: was.n > is.n ? was.at : null }; born.set(pts, b);
+    }
+    const p = b.from && map.latLngToLayerPoint(b.from).subtract(map.latLngToLayerPoint(at));   // refeito no meio do caminho, continua de onde ia
+    el.animate([p ? { translate: `${p.x}px ${p.y}px`, scale: .5, opacity: 0 } : { scale: .55, opacity: 0 }, {}], { duration: 450, easing: SPRING }).currentTime = now - b.t;
+  };
+  if (!still() && !aim && !open && places0.size) {
+    for (const c of bubbles) enter(c.el.firstChild, c.roads[0].pts, c.at);
+    for (const it of [...items, ...extras]) if (!it.grouped) enter(it.pill._icon?.firstChild, it.r.pts, it.pill.getLatLng());
+  }
+  if (!open && !aim) places0 = next;
 }
 // Longe, as estradas próximas viram um grupo com a quantidade. Tocar aproxima até ele se dividir.
 let extras = [], bubbles = [], clusters = {};   // extras: estradas sozinhas no mapa que não estão na parte carregada da lista
@@ -392,12 +515,12 @@ function pool() {   // no modo livre conta o país todo, para os números não m
     const list = key ? Catalog.all().filter(r => kinds.every(k => KINDS[k][2](r))) : showSaved ? saved : ranked(profile);
     clusters = { key, size: Catalog.size, roads, kinds, saved: showSaved && saved, at: Cluster.build(list.filter(r => !r.loop)) };
   }
-  return clusters.at(map.getZoom());
+  return clusters.at(aim ? aim.z : Math.round(map.getZoom()));
 }
 function group() {
   groups.clearLayers(); extras = []; bubbles = [];
   const listed = new Map(items.map(it => [it.r.pts, it])), alone = new Set(), area = map.getBounds().pad(.3);
-  if (!open) for (const c of pool()) {
+  if (!open) for (const c of bubbles.all = pool()) {
     if (c.roads.length === 1) {
       const r = c.roads[0], pts = latlng(r);
       if (listed.has(r.pts)) { alone.add(r.pts); continue; }
@@ -408,8 +531,8 @@ function group() {
       extras.push({ r, back, line, pill });
     } else if (area.contains(c.at)) {
       const n = c.roads.length, size = n < 10 ? 36 : n < 50 ? 42 : n < 200 ? 48 : 54, text = `${n} rotas. Aproximar`;
-      L.marker(c.at, { title: text, alt: text, icon: L.divIcon({ className: 'group', html: `<b>${n}</b>`, iconSize: [size, size] }) }).on('click', () => enter(c)).addTo(groups)._icon.setAttribute('aria-label', text);
-      bubbles.push({ at: c.at, size });
+      const el = L.marker(c.at, { title: text, alt: text, icon: L.divIcon({ className: 'group', html: `<b>${n}</b>`, iconSize: [size, size] }) }).on('click', () => enter(c)).addTo(groups)._icon; el.setAttribute('aria-label', text);
+      bubbles.push({ at: c.at, size, el, roads: c.roads });
     }
   }
   for (const it of items) it.grouped = !open && !it.r.loop && !alone.has(it.r.pts);
@@ -418,7 +541,7 @@ function enter(c) {
   const f = free(), pad = { paddingTopLeft: [f.l + 20, f.t + 20], paddingBottomRight: [f.r + 20, f.b + 20] }, b = L.latLngBounds(c.roads.map(r => r.pts[r.pts.length >> 1].slice(0, 2)));
   const z = Math.min(13, Math.max(map.getZoom() + 1, map.getBoundsZoom(b, false, L.point(f.l + f.r + 40, f.t + f.b + 40))));
   const mid = map.project(b.getCenter(), z).add([(f.r - f.l) / 2, (f.b - f.t) / 2]);   // o centro da parte livre, não o da tela
-  map.setView(map.unproject(mid, z), z);
+  fly(map.unproject(mid, z), z, { loud: true });
 }
 // Só troca o destaque: refazer a lista perderia a rolagem
 function mark(r) {
@@ -444,93 +567,101 @@ function spread() {
     used.push(at(f)); it.pill.setLatLng(p[Math.round(f * (p.length - 1))].slice(0, 2));
   }
 }
-map.on('moveend', () => { if (!open) { group(); mark(active); } spread(); });   // vale também para o zoom
+map.on('moveend', () => { if (aim && map.getZoom() === aim.z && map.project(aim.c).distanceTo(map.project(map.getCenter())) < 2) land();
+  if (!open) { group(); mark(active); } spread(); if (!open) bloom(); });   // vale também para o zoom
 
 let before = null;   // onde o mapa estava antes de abrir uma estrada
 function pick(r) {
-  if (!open) before = roaming ? [map.getCenter(), map.getZoom()] : null;
+  if (!open) before = roaming ? aim ? [aim.c, aim.z] : [map.getCenter(), map.getZoom()] : null;
   active = open = r; ghost?.remove(); render();
   $('body').scrollTop = 0;
   if (level !== 'half') sheet('half');
   fit([r]);
-  $('detail').querySelector('.back').focus({ preventScroll: true, focusVisible: false });
+  $('back').focus({ preventScroll: true, focusVisible: false });
 }
 function closeDetail() {
   const it = items.find(i => i.r === open); open = null; ghost?.remove(); render();
   const row = items.find(i => i.r === it?.r)?.row;
   row?.scrollIntoView({ block: 'center' }); row?.focus({ preventScroll: true, focusVisible: false });
-  if (before && roaming) quietly(() => map.setView(...before, { animate: false }));
+  if (before && roaming) fly(...before);
   else if (shown().length) fit(shown());
 }
-function fromMap(r) {
-  if (wide.matches || open) return pick(r);
-  mark(r); level === 'peek' ? toCard(r) : sheet('peek');
-}
-const toCard = r => { const li = items.find(i => i.r === r)?.li; if (li) $('list').scrollLeft = li.offsetLeft - ($('list').clientWidth - li.offsetWidth) / 2; };
-// Passar o cartão destaca a estrada no mapa
-let settle;
-$('list').onscroll = () => {
-  if (wide.matches || level !== 'peek') return;
-  clearTimeout(settle);
-  settle = setTimeout(() => {
-    const mid = $('list').scrollLeft + $('list').clientWidth / 2, near = it => Math.abs(it.li.offsetLeft + it.li.offsetWidth / 2 - mid);
-    const it = items.reduce((a, b) => near(b) < near(a) ? b : a, items[0]);
-    if (!it || it.r === active) return;
-    mark(it.r);
-    const v = visible().box, q = it.r.pts[it.r.pts.length >> 1];
-    if (q[0] < v[0] || q[0] > v[2] || q[1] < v[1] || q[1] > v[3]) fit([it.r]);
-  }, 120);
-};
-
 const curviness = x => x >= .8 ? 'Curvas quase sem parar' : x >= .5 ? 'Muitas curvas' : x >= .3 ? 'Curvas alternadas com retas' : 'Poucas curvas fechadas';
 let ghost = null;   // ponto do mapa que acompanha o gráfico de altitude
 function details(r) {
-  const notes = [curviness(r.ratio)];
-  if (r.travel) notes.push(`Começa perto de ${r.place || 'lá'}: uns ${duration(r.travel)} para chegar e o mesmo para voltar`);
-  if (r.loop) notes.push(`Sentido ${r.clockwise ? 'horário' : 'anti-horário'}`);
-  else if (r.oneway) notes.push('Tem trecho de mão única');
-  if (KINDS.mar[2](r)) notes.push(r.mar ? 'Pelo litoral, com trechos à beira-mar' : 'À beira-mar na maior parte'); else if (r.water >= .2) notes.push('Boa parte junto à água');
+  // etiquetas: primeiro o que a estrada tem de bom, depois o que pede atenção
+  const good = [r.loop && 'Circuito', ...Object.keys(KINDS).filter(k => KINDS[k][2](r) && !(k === 'agua' && KINDS.mar[2](r))).map(k => k === 'larga' ? 'Estrada larga' : KINDS[k][0])].filter(Boolean), care = [];
+  if (!KINDS.sinuosa[2](r) && !KINDS.intensa[2](r)) good.push(curviness(r.ratio));
+  if (r.loop) good.push(`Sentido ${r.clockwise ? 'horário' : 'anti-horário'}`);
   const wide = r.wide ?? 1 - .8 * (r.narrow || 0);
-  if (r.flow >= .6) notes.push('Curvas em sequência, com poucas retas no meio');
-  if (wide >= .8 && !r.loop) notes.push('Provavelmente larga, com duas faixas');
-  if (wide < .4) notes.push(r.loop ? 'Boa parte em estradas locais, que podem ser estreitas' : 'Estrada local, pode ser estreita');
-  if (r.repeated > .05) notes.push(r.repeated > .45 ? 'Ida e volta pela mesma estrada' : `${Math.round(r.repeated * 100)}% do caminho se repete`);
-  if (r.known < .5) notes.push('Piso não confirmado no mapa');
-  if (r.urban > .1) notes.push(`${Math.round(r.urban * 100)}% em povoação`);
-  const isSaved = saved.some(x => idOf(x) === idOf(r)), d = document.createElement('div');
+  if (wide < .4) care.push('Pode ser estreita');
+  if (!r.loop && r.oneway) care.push('Tem mão única');
+  if (r.repeated > .05) care.push(r.repeated > .45 ? 'Ida e volta pela mesma estrada' : `Repete ${Math.round(r.repeated * 100)}% do caminho`);
+  if (r.known < .5) care.push('Piso não confirmado');
+  if (r.urban > .1) care.push(`${Math.round(r.urban * 100)}% em povoação`);
+  const d = document.createElement('div');
   const four = [[r.loop ? duration(r.minutes) : '~' + duration(minutesOf(r)), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
   const names = { equilibrio: 'Equilíbrio', curvas: 'Mais curvas', vista: 'Mais vista' };
-  d.innerHTML = `<button class="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>${showSaved ? 'Salvas' : 'Resultados'}</button>${photo(r)}
+  d.innerHTML = `${photo(r)}
     <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1>${about(r)}</div><span class="score" aria-label="nota">${Core.score(r, profile)}</span>
     <p>${r.loop ? esc(through(r)) + '. ' : ''}Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p></div>
     ${r.loop ? '' : `<div class="rate">${r.cites ? `<p>${row(fromSites(r))}<span>Recomendada por ${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</span></p>` : ''}
     <div role="group" aria-label="Sua avaliação"><span>${mine(r) ? 'Sua avaliação' : 'Já dirigiu? Avalie'}</span><span class="pick">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-pressed="${n === mine(r)}" aria-label="${n} estrela${n > 1 ? 's' : ''}" class="${n <= mine(r) ? 'on' : ''}">★</button>`).join('')}</span></div></div>`}
-    <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>${chart(r)}
-    <div class="actions">${mapsUrls(r).map((u, i, all) => `<a class="btn primary" target="_blank" rel="noopener" href="${u}">${!r.loop ? 'Ir até lá com o Google Maps'
-      : all.length > 1 ? `Google Maps, parte ${i + 1} de ${all.length}` : 'Dirigir com o Google Maps'}</a>`).join('')}
-    <button class="btn" data-a="save">${isSaved ? 'Remover' : 'Salvar'}</button><button class="btn" data-a="gpx">Exportar GPX</button></div>
-    <ul class="notes">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul><p class="credit">Imagem aérea do trecho mais ${r.look ? 'perto do mar' : 'sinuoso'}: ${mainland(bend(r)) ? AERIAL : SENTINEL}</p>`;
-  d.querySelector('.back').onclick = closeDetail;
-  d.querySelector('[data-a=save]').onclick = () => {
-    const next = isSaved ? saved.filter(x => idOf(x) !== idOf(r)) : [r, ...saved];
-    if (!store.set('saved', next)) return say('Não há espaço para salvar neste aparelho.');
-    saved = next;
-    if (showSaved && isSaved) return closeDetail();
-    $('detail').replaceChildren(...details(r)); $('detail').querySelector('[data-a=save]').focus({ preventScroll: true, focusVisible: false });
-  };
+    <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+    <ul class="traits">${good.map(t => `<li>${esc(t)}</li>`).join('')}${care.map(t => `<li class="care"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span class="sr">Atenção: </span>${esc(t)}</li>`).join('')}</ul>
+    ${r.travel ? `<p class="far">Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.</p>` : ''}${chart(r)}
+    <p class="credit">Imagem aérea do trecho mais ${r.look ? 'perto do mar' : 'sinuoso'}: ${mainland(bend(r)) ? AERIAL : SENTINEL}</p>`;
   d.querySelectorAll('[data-star]').forEach(b => b.onclick = () => {   // tocar na mesma estrela apaga a avaliação
     const n = +b.dataset.star, next = { ...stars };
     if (n === mine(r)) delete next[idOf(r)]; else next[idOf(r)] = { n, name: place(r), ref: r.name || '', at: new Date().toISOString().slice(0, 10) };
-    if (!store.set('stars', next)) return say('Não há espaço para guardar a avaliação neste aparelho.');
+    if (!store.set('stars', next)) return toast('Não há espaço para guardar a avaliação neste aparelho.');
     stars = next;
     $('detail').replaceChildren(...details(r)); $('detail').querySelector(`[data-star="${n}"]`).focus({ preventScroll: true, focusVisible: false });
     const old = items.find(i => i.r === r)?.row.querySelector('.title');   // atualiza a linha da lista, que está por baixo
     if (old) { old.parentNode.querySelector('.stars')?.remove(); (old.parentNode.querySelector('.fame') || old).insertAdjacentHTML('afterend', rating(r)); }
   });
-  d.querySelector('[data-a=gpx]').onclick = () => gpx(r);
   watchPhoto(d, r);
   explore(d, r);
   return d.childNodes;
+}
+// Botões do topo e ação principal: ficam fora da rolagem, sempre à vista
+function frame() {
+  const r = open; $('bar').hidden = $('cta').hidden = !r; $('find').hidden = $('filters').hidden = $('tabs').hidden = !!r && !wide.matches;
+  $('name').textContent = r ? place(r) : '';
+  if (!r) return;
+  const on = saved.some(x => idOf(x) === idOf(r)); $('save').setAttribute('aria-pressed', on);
+  $('save').title = 'Salvar'; $('save').setAttribute('aria-label', 'Salvar');
+  $('cta').innerHTML = mapsUrls(r).map((u, i, all) => `<a class="btn primary" target="_blank" rel="noopener" href="${u}">${all.length > 1 ? `Google Maps, parte ${i + 1} de ${all.length}` : r.loop ? 'Dirigir com o Google Maps' : 'Ir até lá com o Google Maps'}</a>`).join('');
+}
+$('back').onclick = () => closeDetail();
+$('save').onclick = () => {
+  const r = open, on = saved.some(x => idOf(x) === idOf(r)), next = on ? saved.filter(x => idOf(x) !== idOf(r)) : [r, ...saved];
+  if (!store.set('saved', next)) return toast('Não há espaço para salvar neste aparelho.');
+  saved = next; toast(on ? 'Removida das salvas' : 'Salva neste aparelho');
+  if (showSaved && on) return closeDetail();
+  frame();
+  if (!on) { $('save').classList.remove('beat'); void $('save').offsetWidth; $('save').classList.add('beat'); }
+};
+$('gpx').onclick = () => gpx(open);
+$('share').onclick = async () => {
+  const r = open, known = Catalog.all().some(x => x.pts === r.pts || idOf(x) === idOf(r)), s = r.pts[0];
+  // só as estradas do catálogo podem ser reabertas pelo endereço; as outras vão como trajeto do Google Maps
+  const url = known ? `${location.origin}${location.pathname}?rota=${s[0].toFixed(4)},${s[1].toFixed(4)},${Math.round(r.len)}` : mapsUrls(r)[0];
+  const title = `${place(r)}: ${km(r.len)} km, nota ${Core.score(r, profile)} no Curvas`;
+  if (navigator.share) { try { await navigator.share({ title, text: title, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(`${title}\n${url}`); toast('Link copiado'); } catch { toast('Não foi possível compartilhar aqui.'); }
+};
+let fading;
+function toast(t, ms = 2600) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(fading); fading = setTimeout(() => { $('toast').hidden = true; }, ms); }
+$('body').addEventListener('scroll', () => $('panel').classList.toggle('scrolled', $('body').scrollTop > 4), { passive: true });
+function linked() {   // ?rota=lat,lon,metros: estrada que alguém compartilhou
+  const [a, b, m] = new URLSearchParams(location.search).get('rota')?.split(',').map(Number) || [];
+  if (![a, b, m].every(Number.isFinite)) return false;
+  const off = r => Core.dist(r.pts[0], [a, b]) + Math.abs(r.len - m) / 4, r = Catalog.all().reduce((x, y) => x && off(x) <= off(y) ? x : y, null);
+  history.replaceState(null, '', location.pathname + (fake ? `?pos=${fake}` : ''));   // recarregar volta ao normal
+  if (!r || off(r) > 1500) { toast('Não encontrei a estrada desse link.'); return false; }
+  fly(r.pts[r.pts.length >> 1].slice(0, 2), 11, { jump: true }); roam();
+  pinned = roads.find(x => x.pts === r.pts) || r; pick(pinned); return true;
 }
 function chart(r) {
   const h = r.profile;
@@ -573,7 +704,7 @@ function mapsUrls(r) {
   return [mapsLink(Array.from({ length: n }, (_, i) => at(i / n)), at(1))];
 }
 async function gpx(r) {
-  const name = r.name || 'Estrada', file = name.replace(/[^\p{L}\p{N}]+/gu, '-') + '.gpx';
+  const name = place(r) === r.name || !r.name ? place(r) : `${r.name} ${place(r)}`, file = name.replace(/[^\p{L}\p{N}]+/gu, '-') + '.gpx';
   const xml = `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="Curvas" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>${r.pts.map(p => `<trkpt lat="${p[0]}" lon="${p[1]}"/>`).join('')}</trkseg></trk></gpx>`;
   const f = new File([xml], file, { type: 'application/gpx+xml' });
   if (matchMedia('(pointer:coarse)').matches && navigator.canShare?.({ files: [f] })) {
@@ -615,20 +746,21 @@ function roam() {
   const from = origin?.at || me;
   roads = Catalog.within(...visible().box).map(r => from ? { ...r, away: Catalog.away(r, from) } : r);
   roaming = true; active = open = pinned = null; limit = PAGE; $('here').hidden = true;
-  render(); $('body').scrollTop = 0; $('list').scrollLeft = 0;
+  render(); $('body').scrollTop = 0;
 }
 const COUNTRY = [{ pts: [[36.95, -9.5], [42.15, -6.2]] }];
-const whole = () => { sheet(wide.matches ? 'half' : 'peek'); fit(COUNTRY); };
+const whole = jump => { sheet(wide.matches ? 'half' : 'bar'); fit(COUNTRY, jump); };
 $('all').onclick = () => { forget(); whole(); roam(); };
 function abroad() {   // saiu da área analisada: a lista de lá não vale aqui
   roads = []; active = pinned = null; render(); $('here').hidden = false;
   say('Aqui as estradas ainda não estão analisadas. Aproxime o mapa e toque em Buscar nesta área.');
 }
-let still;
+let pause;
 map.on('moveend', () => {
   if (moving || open) return;
-  clearTimeout(still); still = setTimeout(() => { if (!open && canRoam()) roam(); else if (roaming && !hours && !showSaved && watch === null) abroad(); }, 200);
+  clearTimeout(pause); pause = setTimeout(() => { if (!open && canRoam()) roam(); else if (roaming && !hours && !showSaved && watch === null) abroad(); }, 200);
 });
+map.on('moveend', () => { if (!aim) moving = false; });   // por último: os de cima ainda precisam saber quem moveu
 function go() {
   roaming = false;
   if (!origin && canRoam()) return roam();
@@ -653,8 +785,8 @@ const labels = () => {
 $('me').onclick = () => locate(p => { center(p, canRoam() ? 11 : 13); if (canRoam()) roam(); else { $('here').hidden = false; report(); } });
 $('near').onclick = () => { forget(); origin = { me: true }; go(); };
 $('here').onclick = () => { forget(); origin = visible(); go(); };
-$('zin').onclick = () => map.zoomIn(); $('zout').onclick = () => map.zoomOut();
-const center = (p, zoom) => quietly(() => { const f = free(); map.fitBounds([p, p], { paddingTopLeft: [f.l, f.t], paddingBottomRight: [f.r, f.b], maxZoom: zoom, animate: false }); });
+$('zin').onclick = () => { grabMap(); map.zoomIn(); }; $('zout').onclick = () => { grabMap(); map.zoomOut(); };
+const center = (p, zoom, jump) => frameTo([p, p], zoom, jump);
 
 // Campo de busca: estradas já conhecidas, número de estrada e lugares (Photon, do komoot)
 const q = $('q'), plainText = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -711,11 +843,18 @@ async function goTo(at, label, road) {
   await go();
   if (road && !roads[0]?.loop) { pinned = shown().find(r => idOf(r) === idOf(road)) || road; render(); pick(pinned); }
 }
-function choose(h) { close(); q.blur(); h.run(); }
-q.onfocus = () => { q.select(); if (!q.value) suggest([NEAR]); };
-q.onblur = () => setTimeout(close, 120);
+let seek = null, leaving;   // no celular, buscar abre a folha inteira; ao sair ela volta à altura em que estava
+function leave() { clearTimeout(leaving); close(); if (!seek) return; const back = seek; seek = null; document.body.classList.remove('seek'); if (!q.value) $('clear').hidden = true; if (!drag) sheet(back); }
+function choose(h) { q.blur(); leave(); h.run(); }
+q.onfocus = () => {
+  clearTimeout(leaving); q.select();
+  if (!wide.matches && !seek) { seek = level; document.body.classList.add('seek'); $('clear').hidden = false; sheet('full'); }
+  if (!q.value) suggest([NEAR]);
+};
+q.onblur = () => { leaving = setTimeout(leave, 120); };
+window.visualViewport?.addEventListener('resize', () => { if (seek) scrollTo(0, 0); });   // o teclado não empurra a tela
 q.oninput = () => {
-  const text = q.value.trim(), turn = ++typing; $('clear').hidden = !q.value;
+  const text = q.value.trim(), turn = ++typing; $('clear').hidden = !q.value && !seek;
   if (!text) return suggest([NEAR]);
   const first = known(text);
   if (REF.test(text)) return suggest([...first, { title: text.toUpperCase(), sub: 'Procurar a estrada com esse número', run: () => byNumber(text.toUpperCase()) }]);
@@ -730,13 +869,17 @@ q.oninput = () => {
   }, 350);
 };
 q.onkeydown = e => {
-  if (e.key === 'Escape') { close(); return; }
+  if (e.key === 'Escape') { close(); if (seek) q.blur(); return; }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || !hits.length) return;
   e.preventDefault(); spot = (spot + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length;
   [...$('hits').children].forEach((li, i) => li.setAttribute('aria-selected', i === spot)); q.setAttribute('aria-activedescendant', 'hit' + spot);
 };
+// No celular a busca só abre no toque completo, para dar tempo de o gesto virar arrasto
+$('find').onmousedown = e => { if (!wide.matches && document.activeElement !== q) e.preventDefault(); };
+$('find').onclick = e => { if (document.activeElement !== q && !e.target.closest('#clear,#hits')) q.focus(); };
 $('find').onsubmit = e => { e.preventDefault(); const h = hits[Math.max(0, spot)]; if (h) choose(h); };
-$('clear').onclick = () => { forget(); q.focus(); };
+$('clear').onpointerdown = e => e.preventDefault();
+$('clear').onclick = () => { if (seek && !q.value) return q.blur(); forget(); $('clear').hidden = !seek; q.focus(); suggest([NEAR]); };
 $('profile').value = profile;
 $('profile').onchange = e => { profile = e.target.value; store.set('tab', profile); labels(); limit = PAGE; render(); if (!open && !roaming && shown().length) fit(shown()); };
 $('radius').value = store.get('distance', 0);
@@ -751,17 +894,24 @@ $('hours').onchange = e => { hours = +e.target.value; labels(); if (hours || roa
 $('sort').innerHTML = Object.entries(SORTS).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
 $('sort').value = sort;
 $('sort').onchange = e => {
-  const was = sort, apply = k => { sort = k; store.set('sort', k); limit = PAGE; pinned = active = null; render(); $('body').scrollTop = 0; $('list').scrollLeft = 0; };
+  const was = sort, apply = k => { sort = k; store.set('sort', k); limit = PAGE; pinned = active = null; render(); $('body').scrollTop = 0; };
   if (e.target.value !== 'perto' || base()) return apply(e.target.value);
   $('sort').value = was;   // sem posição não há o que medir: pede a localização primeiro
   locate(() => { if (roaming) roam(); apply('perto'); });
 };
 $('more').onclick = () => { limit += PAGE; render(); };
-$('saved').onclick = () => {
-  showSaved = !showSaved; active = open = pinned = null; ghost?.remove(); render(); $('body').scrollTop = 0;
-  if (shown().length && !(roaming && !showSaved)) { sheet('half'); fit(shown()); }
+let wander = null;   // onde o mapa estava antes de abrir as salvas
+function visit(on) {
+  if (on === showSaved && !open) return sheet(level === 'bar' ? 'half' : 'bar');   // tocar na seção atual abre e recolhe
+  if (on && !showSaved) wander = roaming ? aim ? [aim.c, aim.z] : [map.getCenter(), map.getZoom()] : null;
+  showSaved = on; active = open = pinned = null; ghost?.remove(); render(); $('body').scrollTop = 0;
+  if (on) { sheet('half'); if (saved.length) fit(shown()); }
+  else if (wander) { fly(...wander); wander = null; if (canRoam()) roam(); }
+  else if (shown().length) fit(shown());
   else if (canRoam()) roam();
-};
+}
+$('explore').onclick = () => visit(false);
+$('saved').onclick = () => visit(wide.matches ? !showSaved : true);
 // Tipos: dá para combinar, e a rota precisa ter todos
 $('types').firstChild.insertAdjacentHTML('beforeend', Object.entries(KINDS).map(([k, [name, about]]) => `<label><input type="checkbox" value="${k}"><span>${name}<small>${about}</small></span></label>`).join(''));
 const boxes = [...$('types').querySelectorAll('input')];
@@ -772,7 +922,8 @@ function setKinds(list) {
 boxes.forEach(b => { b.checked = kinds.includes(b.value); b.onchange = () => setKinds(boxes.filter(x => x.checked).map(x => x.value)); });
 $('anykind').onclick = () => { setKinds([]); $('types').hidePopover(); };
 $('types').addEventListener('beforetoggle', () => {
-  const at = $('kinds').getBoundingClientRect(); $('types').style.top = at.bottom + 8 + 'px'; $('types').style.left = Math.max(12, Math.min(at.left, innerWidth - 292)) + 'px';
+  const at = $('kinds').getBoundingClientRect(); below = innerHeight - at.bottom > 380;
+  $('types').style.top = below ? at.bottom + 8 + 'px' : 'auto'; $('types').style.bottom = below ? 'auto' : innerHeight - at.top + 8 + 'px'; $('types').style.setProperty('--from', below ? '0' : '100%'); $('types').style.left = Math.max(12, Math.min(at.left, innerWidth - 292)) + 'px';
 });
 map.on('dragend zoomend', () => { if (!moving && watch === null && !canRoam()) $('here').hidden = false; });
 labels();
@@ -798,19 +949,26 @@ const keepAwake = async () => { try { lock = await navigator.wakeLock?.request('
 $('follow').onclick = () => {
   const on = watch === null;
   $('follow').setAttribute('aria-pressed', on); $('follow').title = $('follow').querySelector('span').textContent = on ? 'Parar de seguir' : 'Seguir minha posição';
-  document.body.classList.toggle('driving', on); document.documentElement.style.setProperty('--sheet', on ? '0px' : sheetHeight() + 'px');
-  if (on) {
+  document.body.classList.toggle('driving', on); if (on) {
+    land(); document.documentElement.style.setProperty('--sheet', '0px');
     map.setView(me, 15, { animate: false });
     watch = gps.watchPosition(p => { showMe(p); map.panTo(me); }, () => {}, { enableHighAccuracy: true });
     keepAwake();
-  } else { gps.clearWatch(watch); watch = null; lock?.release(); lock = null; }
+  } else { gps.clearWatch(watch); watch = null; lock?.release(); lock = null; sheet(); }
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && watch !== null) keepAwake(); });
+// Busca, filtros e seções são as mesmas peças: no computador ficam no cabeçalho e ao lado do painel; no celular, dentro da folha
+function arrange() {
+  if (wide.matches) { $('head').append($('find'), $('tabs')); $('head').after($('filters')); }
+  else { $('handle').after($('find'), $('filters')); $('panel').append($('tabs')); }
+}
+arrange();
+wide.addEventListener('change', () => { arrange(); frame(); if (wide.matches && level === 'bar') level = 'half'; sheet(); });
 addEventListener('resize', () => { map.invalidateSize(); sheet(); });
 
-if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); quietly(() => map.setView(me, 10, { animate: false })); }
+if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(me, 10, { jump: true }); }
 render();
-if (roads.length) { $('here').hidden = true; sheet('half'); if (+$('radius').value && shown().length) fit(shown()); }
-if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) whole();   // primeira vez: Portugal inteiro
-catalog.then(() => { if (canRoam() && !open && !origin) { if (!firstTime || me) sheet('half'); if (me) center(me, 9); roam(); } else if (!+$('radius').value && !Catalog.size && shown().length && !roaming && !origin) fit(shown()); });
+if (roads.length) { $('here').hidden = true; if (+$('radius').value && shown().length) fit(shown(), true); }
+if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) whole(true);   // primeira vez: Portugal inteiro
+catalog.then(() => { if (linked()) return; if (canRoam() && !open && !origin) { if (me) center(me, 9, true); roam(); } else if (!+$('radius').value && !Catalog.size && shown().length && !roaming && !origin) fit(shown(), true); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
