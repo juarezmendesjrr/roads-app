@@ -257,6 +257,7 @@ function fly(c, z, { jump, loud } = {}) {   // jump: sem animação; loud: conta
 let arrive = null;   // o que fazer quando o mapa chegar
 function land() { aim = null; document.body.classList.remove('flying'); const then = arrive; arrive = null; then?.(); }
 function grabMap() {   // a pessoa pegou o mapa no meio do voo: ele para onde está
+  framed = false;
   if (!aim) return;
   land(); moving = false; map._moveEnd(true); map.stop();
 }
@@ -283,7 +284,7 @@ const paged = () => !wide.matches;   // no celular, a folha inteira (lista ou ro
 const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight : open && peek ? peek : Math.round(innerHeight * .62);
 // Com uma estrada aberta, a folha sobe até as métricas aparecerem inteiras acima do botão. A altura é medida em cada rota:
 // título de uma ou três linhas, letra maior no aparelho, tela pequena. Se não sobrar mapa, as fotos cedem espaço
-let peek = 0;
+let peek = 0, framed = false;   // framed: o mapa ainda está como o app enquadrou; se a folha mudar de altura, enquadra de novo
 function gauge() {
   const d = $('detail'), four = d.querySelector('.four'), was = peek;
   if (!open || !four || wide.matches) { peek = 0; d.style.removeProperty('--trim'); return was !== 0; }
@@ -295,7 +296,7 @@ function gauge() {
   peek = Math.round(Math.min(need - trim, innerHeight - px('--safe') - 24));
   return Math.abs(peek - was) > 1;
 }
-new ResizeObserver(() => { if (open && !drag && !touch?.mine && gauge() && level === 'half') sheet(); }).observe($('detail'));   // a letra carregou, o texto mudou
+new ResizeObserver(() => { if (open && !drag && !touch?.mine && gauge() && level === 'half') { sheet(); if (framed) fit([open]); } }).observe($('detail'));   // a letra carregou, o texto mudou
 const sheetHeight = () => wide.matches ? 0 : sizeOf(level);
 function shape(h) {   // a forma acompanha a altura: solta e de vidro embaixo, encostada e opaca ao abrir
   const at = document.documentElement.style;
@@ -686,7 +687,7 @@ function pick(r) {
   active = open = r; ghost?.remove(); render();
   $('body').scrollTop = 0;
   if (level !== 'half') sheet('half');
-  fit([r]);
+  fit([r]); framed = true;
   $('back').focus({ preventScroll: true, focusVisible: false });
 }
 function closeDetail() {
