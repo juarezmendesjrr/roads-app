@@ -148,7 +148,7 @@ async function searchNear(p) {
     center(p, 10); return roam();
   }
   await search(around(p, Math.min(km || 20, 20)));   // na hora, mais que isso é pesado demais
-  if ((km > 20 || !km) && roads.length && !roads[0].loop && !open && !showSaved && $('status').textContent.startsWith('As ')) say(`As ${shown().length} melhores até 20 km, o limite da busca aqui. Nota de 0 a 100.`);
+  if ((km > 20 || !km) && roads.length && !roads[0].loop && !open && !showSaved && /nesta busca/.test($('status').textContent)) say(`${ranked(profile).length} estradas até 20 km, o limite da busca aqui`);
 }
 const search = box => run('Procurando estradas…', 'Nenhuma estrada com curvas suficientes aqui. Leve o mapa até uma zona de serra e toque em Buscar nesta área.', async () => {
   const elements = await fetchArea(...box, ROADS);
@@ -177,7 +177,7 @@ async function run(first, nothing, work) {
     await relief(found.filter(r => !r.profile));
     roads = found; active = open = pinned = null; showSaved = false; limit = PAGE; $('here').hidden = true;
     // guarda só as melhores de cada perfil, para abrir sem internet
-    const best = new Set(Object.keys(Core.PROFILES).flatMap(p => ranked(p).slice(0, 10)));
+    const best = new Set(Object.keys(Core.PROFILES).flatMap(p => ranked(p, 'nota').slice(0, 10)));
     store.set('last', [...best]);
     render(); $('body').scrollTop = 0;
     if (roads.length) { sheet('half'); if (shown().length) fit(shown()); }
@@ -206,10 +206,31 @@ const tags = r => `<span class="tags">${[...r.loop ? ['Circuito'] : [], ...tagsO
 
 // ---------- lista ----------
 const PAGE = 20;
-let limit = PAGE, sorted = {};
-function ranked(p) {   // da melhor para a pior; guardada, porque a lista do país tem quase 2 mil estradas
-  const key = p + kinds;
-  if (sorted.roads !== roads || sorted.key !== key) sorted = { roads, key, list: roads.filter(r => r.loop || kinds.every(k => KINDS[k][2](r))).map(r => [Core.score(r, p), r]).sort((a, b) => b[0] - a[0]).map(x => x[1]) };
+let limit = PAGE, sorted = {}, stars = store.get('stars', {});   // stars: avaliações da própria pessoa, neste aparelho
+const mine = r => r.loop ? 0 : stars[idOf(r)]?.n || 0;
+// Estrelas dos sites: quantos recomendam a estrada. Um vale 3, dois valem 4, três ou mais valem 5; sem citação, sem estrelas
+const fromSites = r => r.cites ? Math.min(5, 2 + r.cites.length) : 0;
+const minutesOf = r => r.loop ? r.minutes : Math.max(1, Math.round(r.len / 750 * (1 + .5 * r.urban)));   // 45 km/h, ou 30 dentro de povoação
+const base = () => origin?.at || me;   // de onde se conta a distância
+const SORTS = {   // [nome, valor, 1 = do menor para o maior]
+  nota: ['Melhor nota', r => Core.score(r, profile)],
+  perto: ['Mais perto de mim', r => r.loop || !base() ? 0 : Catalog.away(r, base()), 1],
+  estrelas: ['Mais estrelas', r => mine(r) || fromSites(r)],
+  longo: ['Percurso mais longo', r => r.len],
+  curto: ['Percurso mais curto', r => r.len, 1],
+  demorado: ['Maior duração', minutesOf],
+  rapido: ['Menor duração', minutesOf, 1],
+  curvas: ['Mais curvas', r => Core.parts(r).curve + Core.parts(r).flow / 100],
+  desnivel: ['Maior desnível', r => (r.up || 0) + (r.down || 0)],
+};
+let sort = SORTS[store.get('sort')] ? store.get('sort') : 'nota';
+function order(list, p, by = sort) {   // empates vão pela nota
+  const [, value, up] = SORTS[by];
+  return list.map(r => [by === 'nota' ? 0 : value(r), Core.score(r, p), r]).sort((a, b) => (up ? a[0] - b[0] : b[0] - a[0]) || b[1] - a[1]).map(x => x[2]);
+}
+function ranked(p, by = sort) {   // da melhor para a pior; guardada, porque a lista do país tem quase 2 mil estradas
+  const key = [p, kinds, by, base(), JSON.stringify(stars)].join('|');
+  if (sorted.roads !== roads || sorted.key !== key) sorted = { roads, key, list: order(roads.filter(r => r.loop || kinds.every(k => KINDS[k][2](r))), p, by) };
   return sorted.list;
 }
 // O mapa ocupa a tela toda: a parte livre é a que não está atrás do painel nem dos filtros
@@ -226,7 +247,7 @@ function visible() {
 
 // ---------- folha do celular: cartões, metade da tela ou lista inteira ----------
 let level = 'peek';
-const sheetHeight = () => wide.matches ? 0 : level === 'bar' ? 66 : level === 'full' ? innerHeight - $('filters').getBoundingClientRect().bottom : level === 'half' ? Math.round(innerHeight * .54) : shown().length ? 228 : 150;
+const sheetHeight = () => wide.matches ? 0 : level === 'bar' ? 66 : level === 'full' ? innerHeight - $('filters').getBoundingClientRect().bottom : level === 'half' ? Math.round(innerHeight * .54) : shown().length ? 256 : 150;
 function sheet(l = level) {
   const changed = l !== level; level = l;
   const shut = l === 'bar';
@@ -239,7 +260,7 @@ function sheet(l = level) {
 const LEVELS = ['bar', 'peek', 'half', 'full'];
 $('toggle').onclick = () => { sheet(level === 'bar' ? 'half' : 'bar'); if (level !== 'bar' && active) items.find(i => i.r === active)?.li.scrollIntoView({ block: 'nearest' }); };
 $('grip').onpointerdown = e => {
-  if (wide.matches || e.button || e.target.closest('#toggle')) return;
+  if (wide.matches || e.button || e.target.closest('#toggle,#order')) return;
   const from = sheetHeight(), y0 = e.clientY; let h = from, last = y0, speed = 0, moved = false;
   $('grip').setPointerCapture(e.pointerId);
   $('grip').onpointermove = m => {
@@ -263,11 +284,16 @@ $('grip').onpointerdown = e => {
 $('handle').onclick = e => { if (!e.detail) sheet(LEVELS[(LEVELS.indexOf(level) + 1) % 4]); };   // teclado; o toque é tratado acima
 
 let pinned = null;   // estrada escolhida na busca: aparece mesmo fora das 10 melhores
-const shown = () => showSaved ? saved : pinned ? [pinned, ...ranked(profile).filter(r => idOf(r) !== idOf(pinned)).slice(0, limit)] : ranked(profile).slice(0, limit);
+const shown = () => showSaved ? order(saved, profile) : pinned ? [pinned, ...ranked(profile).filter(r => idOf(r) !== idOf(pinned)).slice(0, limit)] : ranked(profile).slice(0, limit);
 const place = r => r.loop ? r.name : r.nick || stretch(r);
 const stretch = r => r.from && r.to && r.from !== r.to ? `${r.from} a ${r.to}` : r.from || r.to ? `Perto de ${r.from || r.to}` : r.name || 'Estrada sem nome';
 const plate = r => !r.loop && r.name && place(r) !== r.name ? `<span class="plate">${esc(r.name)}</span>` : '';
 const about = r => r.nick || r.fame ? `<span class="fame">${esc([r.nick && stretch(r), r.fame].filter(Boolean).join('. '))}</span>` : '';
+const row = n => `<span class="row" aria-hidden="true">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>`;
+function rating(r) {
+  const n = fromSites(r), m = mine(r);
+  return n || m ? `<span class="stars">${[n && `<span aria-label="${n} de 5 estrelas, pelos sites">${row(n)} ${r.cites.length === 1 ? '1 site' : r.cites.length + ' sites'}</span>`, m && `<span aria-label="Sua avaliação: ${m} de 5">${row(m)} você</span>`].filter(Boolean).join('')}</span>` : '';
+}
 const through = r => 'Por ' + (r.refs.join(', ') || 'estradas locais');
 const outlines = new WeakMap();
 function outline(r) {   // a silhueta da estrada faz o papel da foto
@@ -286,13 +312,16 @@ function report() {
   else if (showSaved) say(list.length ? 'Suas estradas salvas neste aparelho.' : 'Abra uma estrada e toque em Salvar para guardá-la aqui.');
   else if (list[0]?.loop) say(`${list.length > 1 ? list.length + ' circuitos' : 'Um circuito'} para cerca de ${list[0].asked} h, ${list[0].travel ? 'já contando a ida e a volta' : 'saindo e voltando ao mesmo ponto'}. Tempo estimado, sem trânsito.`);
   else if (!list.length && roads.length) say('Nenhuma rota com esses tipos aqui. Tire um tipo ou afaste o mapa.');
-  else if (roaming && list.length && !pinned) { const n = ranked(profile).length; say(n > list.length ? `As ${list.length} melhores de ${n} nesta parte do mapa. Nota de 0 a 100.` : n > 1 ? `${n} estradas nesta parte do mapa. Nota de 0 a 100.` : 'Uma estrada nesta parte do mapa. Nota de 0 a 100.'); }
+  else if (roaming && list.length && !pinned) { const n = ranked(profile).length; say(n > 1 ? `${n} estradas nesta parte do mapa` : 'Uma estrada nesta parte do mapa'); }
   else if (roaming && !list.length && !open) say('Nenhuma estrada boa nesta parte do mapa. Afaste ou leve o mapa para outra zona.');
-  else if (list.length) say(pinned && !showSaved && list.length > 1 ? `${pinned.name} e outras ${list.length - 1} estradas ao redor. Nota de 0 a 100.` : list.length > 1 ? `As ${list.length} melhores ${ranked(profile).length > list.length ? 'de ' + ranked(profile).length : 'desta busca'}. Nota de 0 a 100.` : 'Uma estrada boa nesta busca. Nota de 0 a 100.');
+  else if (list.length) say(pinned && !showSaved && list.length > 1 ? `${place(pinned)} e outras ao redor` : list.length > 1 ? `${ranked(profile).length} estradas nesta busca` : 'Uma estrada boa nesta busca. Nota de 0 a 100.');
   else say('Busque um lugar acima, comece pela sua posição ou leve o mapa até uma zona de serra.');
   $('near').hidden = list.length > 0 || roads.length > 0 || showSaved || !!open;
   $('all').hidden = !(roaming && Catalog.size && !list.length && !showSaved && !open);
   if (!$('all').hidden) $('near').hidden = true;
+  $('order').hidden = !!open || level === 'bar' || list.length < 2;
+  const text = sort === 'perto' && origin?.at ? 'Mais perto do lugar buscado' : SORTS[sort][0];
+  $('order').querySelector('span').textContent = text; $('sort').value = sort;
   const rest = showSaved ? 0 : ranked(profile).length - limit;
   $('more').hidden = !!open || rest <= 0; $('more').textContent = `Mostrar mais ${Math.min(rest, PAGE)}`;
 }
@@ -341,8 +370,8 @@ function render() {
     const pts = latlng(r), li = document.createElement('li');
     const back = L.polyline(pts, { className: 'case', interactive: false }).addTo(layers), line = L.polyline(pts, { className: 'line' }).addTo(layers);
     const pill = L.marker(pts[pts.length >> 1], { keyboard: false, icon: L.divIcon({ className: 'pill', html: `<b>${Core.score(r, profile)}</b>` }) }).addTo(layers);
-    const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), `${km(r.len)} km`, r.away >= 1000 && `a ${Math.round(r.away / 1000)} km de distância`, r.profile && `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
-    li.innerHTML = `<button class="road">${photo(r)}<span>${plate(r)}<span class="title">${esc(place(r))}</span>${about(r)}<span class="facts">${facts}</span></span>
+    const facts = [r.loop && duration(r.minutes) + (r.travel ? ' de circuito' : ''), `${km(r.len)} km`, !r.loop && '~' + duration(minutesOf(r)), r.away >= 1000 && `a ${Math.round(r.away / 1000)} km de distância`, r.profile && `${r.up + r.down} m de desnível`].filter(Boolean).join('<i> · </i>');
+    li.innerHTML = `<button class="road">${photo(r)}<span>${plate(r)}<span class="title">${esc(place(r))}</span>${about(r)}${rating(r)}<span class="facts">${facts}</span></span>
       <span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span></button>`;
     watchPhoto(li, r);
     const it = { r, back, line, pill, li, row: li.firstChild };
@@ -433,12 +462,13 @@ function details(r) {
   if (r.known < .5) notes.push('Piso não confirmado no mapa');
   if (r.urban > .1) notes.push(`${Math.round(r.urban * 100)}% em povoação`);
   const isSaved = saved.some(x => idOf(x) === idOf(r)), d = document.createElement('div');
-  // fora dos circuitos, o tempo é uma conta simples: 45 km/h, ou 30 dentro de povoação
-  const four = [[r.loop ? duration(r.minutes) : '~' + duration(Math.max(1, Math.round(r.len / 750 * (1 + .5 * r.urban)))), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
+  const four = [[r.loop ? duration(r.minutes) : '~' + duration(minutesOf(r)), 'Tempo'], [km(r.len) + ' km', 'Extensão'], r.profile && [r.up + r.down + ' m', 'Desnível'], [r.views || 0, r.views === 1 ? 'Mirante' : 'Mirantes']].filter(Boolean);
   const names = { equilibrio: 'Equilíbrio', curvas: 'Mais curvas', vista: 'Mais vista' };
   d.innerHTML = `<button class="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>${showSaved ? 'Salvas' : 'Resultados'}</button>${photo(r)}
     <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1>${about(r)}</div><span class="score" aria-label="nota">${Core.score(r, profile)}</span>
-    <p>${r.loop ? esc(through(r)) + '. ' : ''}Nota de 0 a 100 em ${names[profile]}${r.url ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p></div>
+    <p>${r.loop ? esc(through(r)) + '. ' : ''}Nota de 0 a 100 em ${names[profile]}${r.url && !r.cites ? `. Nome e fama: <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>` : ''}</p></div>
+    ${r.loop ? '' : `<div class="rate">${r.cites ? `<p>${row(fromSites(r))}<span>Recomendada por ${r.cites.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(', ')}</span></p>` : ''}
+    <div role="group" aria-label="Sua avaliação"><span>${mine(r) ? 'Sua avaliação' : 'Já dirigiu? Avalie'}</span><span class="pick">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-pressed="${n === mine(r)}" aria-label="${n} estrela${n > 1 ? 's' : ''}" class="${n <= mine(r) ? 'on' : ''}">★</button>`).join('')}</span></div></div>`}
     <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>${chart(r)}
     <div class="actions">${mapsUrls(r).map((u, i, all) => `<a class="btn primary" target="_blank" rel="noopener" href="${u}">${!r.loop ? 'Ir até lá com o Google Maps'
       : all.length > 1 ? `Google Maps, parte ${i + 1} de ${all.length}` : 'Dirigir com o Google Maps'}</a>`).join('')}
@@ -452,6 +482,15 @@ function details(r) {
     if (showSaved && isSaved) return closeDetail();
     $('detail').replaceChildren(...details(r)); $('detail').querySelector('[data-a=save]').focus({ preventScroll: true, focusVisible: false });
   };
+  d.querySelectorAll('[data-star]').forEach(b => b.onclick = () => {   // tocar na mesma estrela apaga a avaliação
+    const n = +b.dataset.star, next = { ...stars };
+    if (n === mine(r)) delete next[idOf(r)]; else next[idOf(r)] = { n, name: place(r), ref: r.name || '', at: new Date().toISOString().slice(0, 10) };
+    if (!store.set('stars', next)) return say('Não há espaço para guardar a avaliação neste aparelho.');
+    stars = next;
+    $('detail').replaceChildren(...details(r)); $('detail').querySelector(`[data-star="${n}"]`).focus({ preventScroll: true, focusVisible: false });
+    const old = items.find(i => i.r === r)?.row.querySelector('.title');   // atualiza a linha da lista, que está por baixo
+    if (old) { old.parentNode.querySelector('.stars')?.remove(); (old.parentNode.querySelector('.fame') || old).insertAdjacentHTML('afterend', rating(r)); }
+  });
   d.querySelector('[data-a=gpx]').onclick = () => gpx(r);
   watchPhoto(d, r);
   explore(d, r);
@@ -673,6 +712,14 @@ $('radius').onchange = e => {
   go();
 };
 $('hours').onchange = e => { hours = +e.target.value; labels(); if (hours || roads[0]?.loop) go(); };
+$('sort').innerHTML = Object.entries(SORTS).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
+$('sort').value = sort;
+$('sort').onchange = e => {
+  const was = sort, apply = k => { sort = k; store.set('sort', k); limit = PAGE; pinned = active = null; render(); $('body').scrollTop = 0; $('list').scrollLeft = 0; };
+  if (e.target.value !== 'perto' || base()) return apply(e.target.value);
+  $('sort').value = was;   // sem posição não há o que medir: pede a localização primeiro
+  locate(() => { if (roaming) roam(); apply('perto'); });
+};
 $('more').onclick = () => { limit += PAGE; render(); };
 $('saved').onclick = () => {
   showSaved = !showSaved; active = open = pinned = null; ghost?.remove(); render(); $('body').scrollTop = 0;
