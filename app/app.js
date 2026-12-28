@@ -1099,7 +1099,7 @@ function roam() {
   render(); $('body').scrollTop = 0;
 }
 const COUNTRY = [{ pts: [[36.95, -9.5], [42.15, -6.2]] }];
-const whole = jump => { sheet(wide.matches ? 'half' : 'bar'); fit(COUNTRY, jump); };
+const whole = jump => { sheet(wide.matches ? 'half' : 'bar'); const snap = map.options.zoomSnap; map.options.zoomSnap = .05; fit(COUNTRY, jump); map.options.zoomSnap = snap; };   // o país preenche o espaço livre
 $('all').onclick = () => { forget(); whole(); roam(); };
 function abroad() {   // saiu da área analisada: a lista de lá não vale aqui
   roads = []; active = pinned = null; render(); $('here').hidden = false;
@@ -1405,6 +1405,11 @@ if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(
 else if (gps) navigator.permissions?.query({ name: 'geolocation' }).then(s => { if (s.state === 'granted') gps.getCurrentPosition(showMe, () => {}, { maximumAge: 300000 }); }).catch(() => {});   // já autorizada: usa sem perguntar nem mexer no mapa
 render();
 if (roads.length) { $('here').hidden = true; if (radius && shown().length) fit(shown(), true); }
-if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) whole(true);   // primeira vez: Portugal inteiro
+if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) {   // primeira vez: Portugal inteiro. No app instalado, o tamanho e a faixa do relógio só chegam depois: enquanto ninguém toca, enquadra de novo
+  const size = () => `${innerWidth} ${innerHeight} ${safeTop()}`; let was = size(), idle = true;
+  const again = () => { if (idle && was !== size()) { was = size(); whole(true); } };
+  whole(true); addEventListener('pointerdown', () => { idle = false; }, { once: true, capture: true });
+  addEventListener('resize', again); for (const t of [100, 400, 1200]) setTimeout(again, t);
+}
 Promise.all([catalog, journeys, spice]).then(() => { if (linked()) return; if (canRoam() && !open && !origin) { if (me) center(me, 9, true); roam(); } else if (!radius && !Catalog.size && shown().length && !roaming && !origin) fit(shown(), true); });
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
