@@ -325,11 +325,11 @@ const docked = () => !wide.matches && level === 'bar';
 const safeTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe')) || 0;
 // App instalado: em alguns iPhones o sistema informa a altura sem a faixa do relógio, e sobrava uma barra vazia embaixo. `lost` é o que falta até a borda real da tela
 let lost = 0;
-const tall = () => innerHeight + lost;
+const tall = () => lost ? Math.min(innerHeight + lost, screen.height) : innerHeight;   // o sistema pode corrigir a altura sem avisar: nunca somar além da tela
 function heal() {
   const gap = screen.height - innerHeight, on = (navigator.standalone || matchMedia('(display-mode:standalone)').matches) && matchMedia('(pointer:coarse) and (orientation:portrait)').matches && Math.abs(screen.width - innerWidth) < 2 && gap > 0 && gap <= safeTop() + 1;
   const was = lost; lost = on ? gap : 0;
-  if (was !== lost) document.documentElement.style.setProperty('--lost', lost + 'px');
+  if (was !== lost) { const at = document.documentElement.style; at.setProperty('--lost', lost + 'px'); at.setProperty('--most', lost ? screen.height + 'px' : '9999px'); }
   return was !== lost;
 }
 // recolhida cabem só alça (22), busca (56), filtros (46) e seções (74); com uma estrada aberta, alça, botões (52) e ação (76)
@@ -1411,7 +1411,8 @@ wide.addEventListener('change', () => { arrange(); frame(); gauge(); if (wide.ma
 addEventListener('resize', () => { heal(); map.invalidateSize(); gauge(); sheet(); });
 const remeasure = () => { if (heal()) dispatchEvent(new Event('resize')); };   // a faixa do relógio pode chegar depois, sem aviso
 remeasure(); for (const t of [100, 400, 1200]) setTimeout(remeasure, t);
-addEventListener('scroll', () => { if (lost && scrollY && !document.activeElement?.matches('input')) scrollTo(0, 0); });   // a página fica mais alta que o informado, mas não deve rolar
+addEventListener('scroll', () => { if (scrollY && (seek || lost && !document.activeElement?.matches('input'))) scrollTo(0, 0); });   // a página fica mais alta que o informado, mas não deve rolar
+window.visualViewport?.addEventListener('resize', remeasure);   // ao abrir o teclado, o iPhone encurta a página sem disparar o resize dela
 addEventListener('pageshow', remeasure); document.addEventListener('visibilitychange', () => { if (!document.hidden) remeasure(); });
 
 if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(me, 10, { jump: true }); }
