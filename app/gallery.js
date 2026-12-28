@@ -1,4 +1,4 @@
-// Foto ampliada: tela cheia, com pinça para aproximar e deslize para passar. Só interface: as fotos vêm de app.js.
+// Foto ampliada: tela cheia no celular e janela sobre fundo escuro no computador (tamanho em style.css), com pinça para aproximar e deslize para passar. Só interface: as fotos vêm de app.js.
 const Gallery = (() => {
   const icon = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
   const box = document.createElement('dialog'); box.id = 'viewer'; box.setAttribute('aria-label', 'Fotos da estrada');
@@ -9,6 +9,7 @@ const Gallery = (() => {
   document.body.append(box);
   const q = s => box.querySelector(s), track = q('.track');
   let shots = [], n = 0, home = () => null, s = 1, x = 0, y = 0, slides = [];
+  const frame = () => ({ w: box.offsetWidth, h: box.offsetHeight, cx: box.offsetLeft + box.offsetWidth / 2, cy: box.offsetTop + box.offsetHeight / 2 });   // sem contar a animação de abrir
   const calm = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
 
   function fill(i) {   // a miniatura já carregada aparece desfocada até a foto grande chegar
@@ -17,7 +18,7 @@ const Gallery = (() => {
     const [low, big] = el.children; low.src = shots[i].thumb; big.alt = shots[i].text; el.classList.toggle('real', !!shots[i].real);
     big.onload = () => { big.classList.add('in'); el.classList.add('done'); };
     big.onerror = () => { if (big.src !== shots[i].backup) big.src = shots[i].backup; else el.classList.add('done', 'fail'); };
-    big.src = shots[i].big(innerWidth, innerHeight);
+    big.src = shots[i].big(box.offsetWidth, box.offsetHeight);
   }
   function place(soft, dx = 0) {
     track.style.transition = soft && !calm() ? 'transform .45s var(--ease)' : 'none';
@@ -25,7 +26,7 @@ const Gallery = (() => {
   }
   function look(soft) {
     const el = slides[n]; if (!el) return;
-    const mx = Math.max(0, (s - 1) * innerWidth / 2), my = Math.max(0, (s - 1) * innerHeight / 2);
+    const mx = Math.max(0, (s - 1) * box.offsetWidth / 2), my = Math.max(0, (s - 1) * box.offsetHeight / 2);
     if (soft) { x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y)); }
     el.style.transition = soft && !calm() ? 'transform .35s var(--ease)' : 'none';
     el.style.transform = s === 1 && !x && !y ? '' : `translate(${x}px,${y}px) scale(${s})`;
@@ -34,7 +35,7 @@ const Gallery = (() => {
   }
   const reset = soft => { s = 1; x = y = 0; look(soft); };
   function zoomAt(k, px, py, soft) {   // o ponto sob o dedo fica parado
-    const to = Math.max(1, Math.min(5, k)), cx = px - innerWidth / 2, cy = py - innerHeight / 2;
+    const to = Math.max(1, Math.min(5, k)), cx = px - frame().cx, cy = py - frame().cy;
     x = cx - (cx - x) * to / s; y = cy - (cy - y) * to / s; s = to; if (s === 1) x = y = 0; look(soft);
   }
   function go(i, soft = true) {
@@ -44,9 +45,9 @@ const Gallery = (() => {
     q('.prev').disabled = n === 0; q('.next').disabled = n === shots.length - 1;
   }
   function grow(back) {   // cresce a partir do quadro tocado e volta para ele
-    const t = home(n)?.getBoundingClientRect(); if (!t?.width || calm()) return null;
-    const k = Math.max(t.width / innerWidth, t.height / innerHeight), ix = (innerWidth - t.width / k) / 2, iy = (innerHeight - t.height / k) / 2;
-    const small = { transform: `translate(${t.left + t.width / 2 - innerWidth / 2}px,${t.top + t.height / 2 - innerHeight / 2}px) scale(${k})`, clipPath: `inset(${iy}px ${ix}px round ${14 / k}px)` }, whole = { transform: 'none', clipPath: 'inset(0px 0px round 0px)' };
+    const t = home(n)?.getBoundingClientRect(), f = frame(); if (!t?.width || calm()) return null;
+    const k = Math.max(t.width / f.w, t.height / f.h), ix = (f.w - t.width / k) / 2, iy = (f.h - t.height / k) / 2;
+    const small = { transform: `translate(${t.left + t.width / 2 - f.cx}px,${t.top + t.height / 2 - f.cy}px) scale(${k})`, clipPath: `inset(${iy}px ${ix}px round ${14 / k}px)` }, whole = { transform: 'none', clipPath: `inset(0px 0px round ${getComputedStyle(box).borderTopLeftRadius})` };
     return box.animate(back ? [whole, small] : [small, whole], { duration: back ? 260 : 460, easing: back ? 'cubic-bezier(.4,0,.2,1)' : getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() });
   }
   let leaving = false;
@@ -74,7 +75,7 @@ const Gallery = (() => {
     const m = mid(), dx = from.dx = m.x - from.x, dy = from.dy = m.y - from.y;
     if (from.two) {
       s = Math.max(.7, Math.min(6, from.s * m.d / from.d));
-      const cx = from.x - innerWidth / 2, cy = from.y - innerHeight / 2;
+      const cx = from.x - frame().cx, cy = from.y - frame().cy;
       x = cx + dx - (cx - from.x0) * s / from.s; y = cy + dy - (cy - from.y0) * s / from.s; return look(false);
     }
     if (!from.way && Math.hypot(dx, dy) > 8) from.way = s > 1.01 ? 'pan' : Math.abs(dx) > Math.abs(dy) ? 'side' : 'down';
@@ -89,20 +90,21 @@ const Gallery = (() => {
     from = null; slides[n].style.opacity = '';
     if (two || way === 'pan') { if (s < 1.05) reset(true); else { s = Math.min(5, s); look(true); } return; }
     if (e.type === 'pointercancel') { reset(true); return place(true); }
-    if (way === 'side') { const by = Math.abs(dx) > innerWidth * .25 || quick && Math.abs(dx) > 30 ? -Math.sign(dx) : 0; return go(n + by); }
+    if (way === 'side') { const by = Math.abs(dx) > box.offsetWidth * .25 || quick && Math.abs(dx) > 30 ? -Math.sign(dx) : 0; return go(n + by); }
     if (way === 'down') return dy > 110 || quick && dy > 50 ? close() : reset(true);
     const now = performance.now();
     if (tap && now - tap.t < 320 && Math.hypot(tap.x - e.clientX, tap.y - e.clientY) < 40) { tap = null; zoomAt(s > 1.01 ? 1 : 2.5, e.clientX, e.clientY, true); }
     else tap = { t: now, x: e.clientX, y: e.clientY };
   }
   for (const k of ['pointerup', 'pointercancel']) track.addEventListener(k, end);
-  box.addEventListener('wheel', e => { e.preventDefault(); if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) zoomAt(s * Math.exp(-e.deltaY * (e.ctrlKey ? .012 : .0025)), e.clientX, e.clientY); }, { passive: false });
+  box.addEventListener('wheel', e => { e.preventDefault(); if (e.target === box) return; if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) zoomAt(s * Math.exp(-e.deltaY * (e.ctrlKey ? .012 : .0025)), e.clientX, e.clientY); }, { passive: false });
   box.addEventListener('keydown', e => {
     if (e.key === 'ArrowRight') go(n + 1); else if (e.key === 'ArrowLeft') go(n - 1);
-    else if (e.key === '+' || e.key === '=') zoomAt(s * 1.5, innerWidth / 2, innerHeight / 2, true); else if (e.key === '-') zoomAt(s / 1.5, innerWidth / 2, innerHeight / 2, true);
+    else if (e.key === '+' || e.key === '=') zoomAt(s * 1.5, frame().cx, frame().cy, true); else if (e.key === '-') zoomAt(s / 1.5, frame().cx, frame().cy, true);
   });
+  box.addEventListener('click', e => { if (e.target === box) close(); });   // no fundo escuro
   q('.shut').onclick = close; q('.prev').onclick = () => go(n - 1); q('.next').onclick = () => go(n + 1);
-  q('.zoomer').onclick = () => zoomAt(s > 1.01 ? 1 : 2.5, innerWidth / 2, innerHeight / 2, true);
+  q('.zoomer').onclick = () => zoomAt(s > 1.01 ? 1 : 2.5, frame().cx, frame().cy, true);
   addEventListener('resize', () => { if (box.open) { reset(false); place(false); } });
 
   // list: { text, credit, map, thumb, backup, big(w, h) }; tile(i): o quadro da foto na página

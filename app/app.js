@@ -231,7 +231,7 @@ const toStart = (r, p) => r.loop || r.oneway ? Core.dist(p, r.pts[0]) : Math.min
 const byRoad = (m, a, b) => m < 6e5 && (mainland(a) && mainland(b) || m < 65000);   // entre ilhas e o continente não há estrada
 const about5 = n => n < 30 ? Math.max(1, Math.round(n)) : Math.round(n / 5) * 5;
 const SORTS = {   // [nome, valor, 1 = do menor para o maior]
-  nota: ['Melhor nota', r => grade(r)],
+  nota: ['Mais pontos', r => grade(r)],
   perto: ['Mais perto de mim', r => r.loop || !base() ? 0 : toStart(r, base()), 1],
   estrelas: ['Mais estrelas', r => mine(r) || fromSites(r)],
   longo: ['Percurso mais longo', r => r.len],
@@ -471,7 +471,11 @@ function report() {
 }
 const thou = n => n.toLocaleString('pt-BR').replace(/^(\d)(\d{3})$/, '$1.$2');
 const badge = r => r.trip ? r.short : Core.score(r, profile);
-const medal = r => r.trip ? `<span class="score" aria-label="${daysOf(r)}">${r.days.length}<small>${r.days.length > 1 ? 'dias' : 'dia'}</small></span>` : `<span class="score" aria-label="nota ${Core.score(r, profile)}">${Core.score(r, profile)}</span>`;
+// O número com o rótulo da mesma largura: cada letra é uma peça, espalhada pelo CSS; o leitor de tela lê o rótulo inteiro
+function medal(r, tap) {
+  const [n, word] = r.trip ? [r.days.length, r.days.length > 1 ? 'dias' : 'dia'] : [Core.score(r, profile), 'pontos'], face = `${n}<small aria-hidden="true">${[...word].map(c => `<i>${c}</i>`).join('')}</small>`;
+  return tap && !r.trip ? `<button class="score" aria-label="${n} pontos. Entender os pontos">${face}</button>` : `<span class="score" role="img" aria-label="${n} ${word}">${face}</span>`;
+}
 // Imagem aérea do trecho mais sinuoso, com a silhueta no canto. Fotos de rua quase não existem nestas estradas.
 const bends = new WeakMap(), seconds = new WeakMap();   // seconds: o segundo trecho mais sinuoso, longe do primeiro
 function bend(r) {
@@ -775,7 +779,7 @@ function details(r) {
     r.travel && (!me || origin?.at) ? `Começa perto de ${esc(r.place || 'lá')}: uns ${duration(r.travel)} para chegar e o mesmo para voltar.` : ''].filter(Boolean).map(t => t.replace(/\.\.$/, '.'));
   const views = shots(r), rise = chart(r), warn = r.alert || extra(r).alert;
   d.innerHTML = `${bento(r, views)}
-    <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div>${medal(r)}<p class="reach">${reach(r)}</p></div>
+    <div class="top"><div>${plate(r)}<h1>${esc(place(r))}</h1></div>${medal(r, true)}<p class="reach">${reach(r)}</p></div>
     <dl class="four">${four.map(([v, k]) => `<div><dt>${k}</dt><dd>${String(v).replace(/ ?([a-z]+)/g, ' <small>$1</small>')}</dd></div>`).join('')}</dl>
     ${story.length ? `<section class="story"><h2>Sobre a rota</h2>${story.map(t => `<p>${t}</p>`).join('')}</section>` : ''}
     ${warn ? `<p class="alert" role="note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.500 20h19ZM12 10v4.500m0 2.800v.2"/></svg><span>${esc(warn[0])} <a href="${esc(warn[1])}" target="_blank" rel="noopener">Ver a notícia</a></span></p>` : ''}
@@ -791,11 +795,27 @@ function details(r) {
   d.querySelectorAll('.film').forEach(b => { b.onclick = () => play(b); });
   d.querySelectorAll('.bento button').forEach((b, i, all) => { b.onclick = () => Gallery.open(views, i, n => all[Math.min(n, all.length - 1)]); if (i) watchShot(b.querySelector('img'), views[i].backup); });
   if (flies(r)) d.querySelector('.aloft .go').onclick = () => takeOff(r);
+  const tap = d.querySelector('button.score'); if (tap) tap.onclick = () => reveal($('detail').querySelector('.notes dl>div'));
   d.querySelector('.reach').onclick = e => { if (e.target.closest('button')) locate(report); };
   watchPhoto(d, r);
   explore(d, r);
   return d.children;
 }
+// Tocar nos pontos leva até a explicação deles e a acende. O alvo é refeito a cada quadro, porque a folha ainda está subindo
+let roll = 0;
+function reveal(el) {
+  const b = $('body'), from = b.scrollTop, t0 = performance.now(), fast = still(), time = fast ? 0 : 750;
+  if (!wide.matches && level !== 'full') sheet('full');
+  cancelAnimationFrame(roll); el.classList.remove('lit');
+  const step = now => {
+    const k = time ? Math.min(1, Math.max(0, now - t0) / time) : 1, e = k < .5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2, at = el.getBoundingClientRect(), box = b.getBoundingClientRect();
+    const to = Math.max(0, Math.min(b.scrollHeight - b.clientHeight, b.scrollTop + at.top - box.top - (box.height - at.height) / 2));
+    b.scrollTop = from + (to - from) * e;
+    if (k < 1) roll = requestAnimationFrame(step); else { el.classList.add('lit'); el.tabIndex = -1; el.focus({ preventScroll: true, focusVisible: false }); }
+  };
+  if (fast) setTimeout(() => step(0), reduced.matches ? 400 : 0); else roll = requestAnimationFrame(step);
+}
+for (const e of ['touchstart', 'wheel']) $('body').addEventListener(e, () => cancelAnimationFrame(roll), { passive: true });   // a mão da pessoa manda
 const flies = r => vector && !r.trip;   // centenas de quilômetros não cabem num sobrevoo
 // Etapas de uma roadtrip: um dia por linha, cada um com seu trajeto no Google Maps
 const stages = r => `<section class="stages"><h2>Etapas</h2><ol>${r.days.map((d, i) => `<li><div><b>Dia ${i + 1}</b><span>${Math.round(d.len / 1000)} km<i> · </i>~${duration(about5(d.minutes))}</span></div><p>${d.stops.map(esc).join(' <i>→</i> ')}</p><a target="_blank" rel="noopener" href="${dayLink(r, i)}" aria-label="Abrir o dia ${i + 1} no Google Maps">Abrir no Google Maps</a></li>`).join('')}</ol></section>`;
@@ -814,7 +834,7 @@ function explain(r, views, told) {
   const air = views.some(v => !v.real && mainland(v.c)), space = views.some(v => !v.real && !mainland(v.c)), real = views.some(v => v.real);
   return [
     r.trip ? ['Trajeto', `Calculado de parada em parada, evitando autoestradas, com os nomes que os sites citam. O tempo é só de volante e não conta trânsito.${r.official ? ` As fontes falam em ${r.official} km; aqui a conta deu ${Math.round(r.len / 1000)} km.` : ''} O Google Maps pode escolher outro caminho entre as paradas.`]
-    : ['Nota', `Vai de 0 a 100 e junta curvas, ritmo, extensão, desnível, vista e largura da estrada. No filtro ${name}, ${most}. Trechos em povoação tiram pontos.`],
+    : ['Pontos', `Vão de 0 a 100 e juntam curvas, ritmo, extensão, desnível, vista e largura da estrada. No filtro ${name}, ${most}. Trechos em povoação descontam.`],
     ['Imagens', [real && 'As fotos feitas no chão são de autores que liberaram o uso; toque nelas para ver o nome e a licença.', air && 'Fotos aéreas de 2018, da <a href="https://www.dgterritorio.gov.pt" target="_blank" rel="noopener">Direção-Geral do Território</a>.', space && `Imagens de satélite, com menos detalhe: ${SENTINEL}.`, (air || space) && 'A estrada pode ter mudado desde então.'].filter(Boolean).join(' ')],
     told && !r.trip && ['Descrição', `${r.fame ? 'A primeira frase vem de sites que falam da estrada. O resto foi escrito' : 'Escrita'} automaticamente a partir das medidas da estrada, do mapa e do relevo. Não é o relato de quem passou por lá.`],
     r.url && !r.cites && ['Nome e fama', `Segundo <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.source)}</a>.`],
@@ -904,7 +924,7 @@ $('share').onclick = async () => {
   const r = open, known = Catalog.all().some(x => x.pts === r.pts || idOf(x) === idOf(r)), s = r.pts[0];
   // só as estradas do catálogo podem ser reabertas pelo endereço; as outras vão como trajeto do Google Maps
   const url = r.trip ? `${location.origin}${location.pathname}?viagem=${r.trip}` : known ? `${location.origin}${location.pathname}?rota=${s[0].toFixed(4)},${s[1].toFixed(4)},${Math.round(r.len)}` : mapsUrls(r)[0];
-  const title = `${place(r)}: ${km(r.len)} km, ${r.trip ? daysOf(r) : 'nota ' + Core.score(r, profile)} no Curvas`;
+  const title = `${place(r)}: ${km(r.len)} km, ${r.trip ? daysOf(r) : Core.score(r, profile) + ' pontos'} no Curvas`;
   if (navigator.share) { try { await navigator.share({ title, text: title, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   try { await navigator.clipboard.writeText(`${title}\n${url}`); toast('Link copiado'); } catch { toast('Não foi possível compartilhar aqui.'); }
 };
@@ -1227,7 +1247,7 @@ const modeOf = () => touring ? 'trip' : hours;
 const PICK = {
   mode: { title: 'O que você quer dirigir', now: modeOf, set: setMode, list: [[0, 'Estradas', 'Trechos bons de dirigir, de 3 km para cima'], ['trip', 'Roadtrips', 'Viagens famosas, de 1 a 6 dias'],
     ...[1, 2, 3, 4].map(n => [n, `Circuito de ${n} h`, 'Sai e volta ao mesmo lugar'])] },
-  profile: { title: 'O que pesa mais na nota', now: () => profile, list: [['equilibrio', 'Equilíbrio', 'Curvas e vista com pesos parecidos'], ['curvas', 'Mais curvas', 'Para quem quer dirigir'], ['vista', 'Mais vista', 'Serra, rio e mar contam mais']],
+  profile: { title: 'O que vale mais pontos', now: () => profile, list: [['equilibrio', 'Equilíbrio', 'Curvas e vista com pesos parecidos'], ['curvas', 'Mais curvas', 'Para quem quer dirigir'], ['vista', 'Mais vista', 'Serra, rio e mar contam mais']],
     set(v) { profile = v; store.set('tab', v); limit = PAGE; labels(); render(); if (!open && !roaming && shown().length) fit(shown()); } },
   sort: { title: 'Ordenar por', now: () => sort, list: () => Object.entries(SORTS).filter(([k]) => !touring || showSaved || TRIPSORT.includes(k)).map(([k, [name]]) => [k, nameOf(k)]),
     set(v) {
