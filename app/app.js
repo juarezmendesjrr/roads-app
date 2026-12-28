@@ -253,7 +253,7 @@ function ranked(p, by = sort) {   // da melhor para a pior; guardada, porque a l
 }
 // O mapa ocupa a tela toda: a parte livre é a que não está atrás do painel nem dos filtros
 const wide = matchMedia('(min-width:800px),(orientation:landscape) and (min-width:600px)');
-const free = () => wide.matches ? level === 'bar' ? { l: 24, t: 170, r: 76, b: 24 } : { l: $('panel').offsetWidth + 32, t: 140, r: 76, b: 24 } : { l: 24, t: safeTop() + (open ? 18 : 28), r: 72, b: open ? Math.min(sizeOf('half'), innerHeight - safeTop() - 100) + 28 : Math.min(sheetHeight(), innerHeight * .62) + 32 };
+const free = () => wide.matches ? level === 'bar' ? { l: 24, t: 170, r: 76, b: 24 } : { l: $('panel').offsetWidth + 32, t: 140, r: 76, b: 24 } : { l: 24, t: safeTop() + (open ? 18 : 28), r: 72, b: open ? Math.min(sizeOf('half'), tall() - safeTop() - 100) + 28 : Math.min(sheetHeight(), tall() * .62) + 32 };
 // Câmera: o mapa voa até o destino. Enquanto voa, `aim` guarda para onde vai, e as contas usam o destino, não o caminho
 const reduced = matchMedia('(prefers-reduced-motion:reduce)'), still = () => reduced.matches || document.hidden;
 let moving = false, aim = null;   // moving: o próprio app moveu o mapa
@@ -323,10 +323,19 @@ function visible() {
 let level = wide.matches ? 'half' : 'bar';
 const docked = () => !wide.matches && level === 'bar';
 const safeTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe')) || 0;
+// App instalado: em alguns iPhones o sistema informa a altura sem a faixa do relógio, e sobrava uma barra vazia embaixo. `lost` é o que falta até a borda real da tela
+let lost = 0;
+const tall = () => innerHeight + lost;
+function heal() {
+  const gap = screen.height - innerHeight, on = (navigator.standalone || matchMedia('(display-mode:standalone)').matches) && matchMedia('(pointer:coarse) and (orientation:portrait)').matches && Math.abs(screen.width - innerWidth) < 2 && gap > 0 && gap <= safeTop() + 1;
+  const was = lost; lost = on ? gap : 0;
+  if (was !== lost) document.documentElement.style.setProperty('--lost', lost + 'px');
+  return was !== lost;
+}
 // recolhida cabem só alça (22), busca (56), filtros (46) e seções (74); com uma estrada aberta, alça, botões (52) e ação (76)
 const dock = () => 22 + (open ? 52 + 76 : 56 + (showSaved ? 0 : 46) + 74);
 const paged = () => !wide.matches;   // no celular, a folha inteira (lista ou rota) vira página: vai até o topo e perde os cantos
-const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? innerHeight : open && peek ? peek : Math.round(innerHeight * .62);
+const sizeOf = l => l === 'bar' ? dock() : l === 'full' ? tall() : open && peek ? peek : Math.round(tall() * .62);
 // Com uma estrada aberta, a folha sobe até as métricas aparecerem inteiras acima do botão. A altura é medida em cada rota:
 // título de uma ou três linhas, letra maior no aparelho, tela pequena. Se não sobrar mapa, as fotos cedem espaço
 let peek = 0, framed = false;   // framed: o mapa ainda está como o app enquadrou; se a folha mudar de altura, enquadra de novo
@@ -336,9 +345,9 @@ function gauge() {
   const px = n => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
   d.style.width = innerWidth + 'px'; d.style.setProperty('--trim', '0px');   // como se a folha já estivesse aberta, na largura toda
   const need = 76 + four.offsetTop + four.offsetHeight - (four.offsetParent === d ? 0 : d.offsetTop) + 18 + Math.max(...[...$('cta').children].map(b => b.offsetHeight)) + 24 + Math.min(9, px('--sb') * .27);
-  const room = innerHeight - px('--safe') - 170, trim = Math.max(0, Math.min(d.firstChild.offsetHeight - 56, need - room));
+  const room = tall() - px('--safe') - 170, trim = Math.max(0, Math.min(d.firstChild.offsetHeight - 56, need - room));
   d.style.width = ''; d.style.setProperty('--trim', trim + 'px');
-  peek = Math.round(Math.min(need - trim, innerHeight - px('--safe') - 24));
+  peek = Math.round(Math.min(need - trim, tall() - px('--safe') - 24));
   return Math.abs(peek - was) > 1;
 }
 new ResizeObserver(() => { if (open && !drag && !touch?.mine && gauge() && level === 'half') { sheet(); if (framed) fit([open]); } }).observe($('detail'));   // a letra carregou, o texto mudou
@@ -1399,14 +1408,18 @@ function arrange() {
 }
 arrange();
 wide.addEventListener('change', () => { arrange(); frame(); gauge(); if (wide.matches && level === 'bar') level = 'half'; sheet(); });
-addEventListener('resize', () => { map.invalidateSize(); gauge(); sheet(); });
+addEventListener('resize', () => { heal(); map.invalidateSize(); gauge(); sheet(); });
+const remeasure = () => { if (heal()) dispatchEvent(new Event('resize')); };   // a faixa do relógio pode chegar depois, sem aviso
+remeasure(); for (const t of [100, 400, 1200]) setTimeout(remeasure, t);
+addEventListener('scroll', () => { if (lost && scrollY && !document.activeElement?.matches('input')) scrollTo(0, 0); });   // a página fica mais alta que o informado, mas não deve rolar
+addEventListener('pageshow', remeasure); document.addEventListener('visibilitychange', () => { if (!document.hidden) remeasure(); });
 
 if (gps && gps !== navigator.geolocation) { gps.getCurrentPosition(showMe); fly(me, 10, { jump: true }); }
 else if (gps) navigator.permissions?.query({ name: 'geolocation' }).then(s => { if (s.state === 'granted') gps.getCurrentPosition(showMe, () => {}, { maximumAge: 300000 }); }).catch(() => {});   // já autorizada: usa sem perguntar nem mexer no mapa
 render();
 if (roads.length) { $('here').hidden = true; if (radius && shown().length) fit(shown(), true); }
 if (!store.get('distance', null) && !roads.length && !(gps && gps !== navigator.geolocation) && firstTime) {   // primeira vez: Portugal inteiro. No app instalado, o tamanho e a faixa do relógio só chegam depois: enquanto ninguém toca, enquadra de novo
-  const size = () => `${innerWidth} ${innerHeight} ${safeTop()}`; let was = size(), idle = true;
+  const size = () => `${innerWidth} ${tall()} ${safeTop()}`; let was = size(), idle = true;
   const again = () => { if (idle && was !== size()) { was = size(); whole(true); } };
   whole(true); addEventListener('pointerdown', () => { idle = false; }, { once: true, capture: true });
   addEventListener('resize', again); for (const t of [100, 400, 1200]) setTimeout(again, t);

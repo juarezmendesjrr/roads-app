@@ -6,7 +6,7 @@
 @property --room{syntax:"<number>";inherits:false;initial-value:0}   /* 1 = busca encolhida, com o botão de mapa ao lado */
 @property --open{syntax:"<number>";inherits:true;initial-value:1}   /* 0 = painel flutuante, 1 = lista aberta */
 :root{--star:var(--ink);--bg:#fff;--ink:#15201c;--soft:#5c6864;--tint:#eef1ed;--line:#dbe1dd;--hot:#ee4e00;--on:#1a0b03;--sel:#fff1e8;--road:#f0a07a;--case:#fff;--lamp:radial-gradient(100% 105% at 58% 116%,#ff7a2a80,#ff7a2a59 24%,#ff7a2a2d 48%,#ff7a2a0d 74%,#ff7a2a00),radial-gradient(90% 90% at 0% -8%,#ffba5257,#ffba523d 24%,#ffba521e 48%,#ffba5209 74%,#ffba5200),radial-gradient(80% 80% at 104% -6%,#ffba5257,#ffba523d 24%,#ffba521e 48%,#ffba5209 74%,#ffba5200);--lit:#dd4700;--plate:linear-gradient(#fffaf673,#fffaf673),var(--lamp),#fffaf6;--field:#eeefee;--num:Michroma,"Hanken Grotesk",sans-serif;--score:radial-gradient(44% 100% at 58% 116%,#c83420,#c83420b3 24%,#c8342059 48%,#c834201a 74%,#c8342000),radial-gradient(70% 150% at 58% 118%,#de4218,#de4218b3 24%,#de421859 48%,#de42181a 74%,#de421800),radial-gradient(66% 140% at 0% -8%,#f46000,#f46000b3 24%,#f4600059 48%,#f460001a 74%,#f4600000),radial-gradient(56% 130% at 104% -6%,#f46000,#f46000b3 24%,#f4600059 48%,#f460001a 74%,#f4600000),linear-gradient(#ea5010,#ea5010);--veil:radial-gradient(80% 260px at 104% 230px,#ffc44d33,#ffc44d24 24%,#ffc44d12 48%,#ffc44d05 74%,#ffc44d00),radial-gradient(70% 250px at -8% 350px,#ff7a4533,#ff7a4524 24%,#ff7a4512 48%,#ff7a4505 74%,#ff7a4500);--shadow:0 2px 12px #0003;color-scheme:light;
-  --safe:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);--gap:max(8px,calc(var(--sb) - 22px));--lip:min(13px,calc(var(--sb)*.4));--ease:cubic-bezier(.2,.9,.25,1);
+  --lost:0px;--safe:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);--gap:max(8px,calc(var(--sb) - 22px));--lip:min(13px,calc(var(--sb)*.4));--ease:cubic-bezier(.2,.9,.25,1);
   --edge:0 0 0 1px color-mix(in srgb,var(--ink) 9%,transparent);transition:--sheet .55s var(--ease),--open .55s var(--ease),--rise .55s var(--ease)}
 @supports (transition-timing-function:linear(0,1)){:root{--ease:linear(0,.055,.179,.328,.477,.611,.723,.812,.88,.929,.963,.985,.999,1.007,1.01,1.011,1.011,1.009,1.007,1.006,1.004,1.003,1.002,1.001,1.001,1,1)}}
 :root.dragging{transition:none}
@@ -14,7 +14,8 @@
 *{box-sizing:border-box}
 html{background:var(--bg);touch-action:manipulation}   /* o iPhone pinta a faixa do relógio com esta cor */
 [hidden]{display:none!important}
-body{position:relative;margin:0;height:100dvh;overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.4 "Hanken Grotesk",system-ui,sans-serif}
+html{min-height:calc(100% + var(--lost))}
+body{position:relative;margin:0;height:calc(100dvh + var(--lost));overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.4 "Hanken Grotesk",system-ui,sans-serif}
 button,.btn{font:inherit;color:inherit;border:0;cursor:pointer;text-decoration:none}
 button:disabled,.chip:has(:disabled){opacity:.55;cursor:default}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
@@ -98,11 +99,11 @@ button.chip::before{content:"";position:absolute;inset:-4px 0}   /* área de toq
 #filters .chip::after{content:"";width:6px;height:6px;margin:-5px 0 0 8px;border:solid;border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
 .chip[aria-pressed=true],.chip.set{background:var(--ink);color:var(--bg)}
 #here{position:fixed;z-index:1050;left:50%;top:calc(14px + var(--safe));translate:-50%;animation:drop .4s var(--ease);height:40px;border-radius:20px;font-weight:600;box-shadow:var(--shadow);background:var(--hot);color:var(--on)}
-#tools{position:fixed;z-index:1050;right:12px;bottom:calc(var(--sheet) + var(--gap)*(1 - var(--open)) + 16px);display:flex;flex-direction:column;align-items:flex-end;gap:10px;transition:opacity .2s,visibility .2s}
+#tools{position:absolute;z-index:1050;right:12px;bottom:calc(var(--sheet) + var(--gap)*(1 - var(--open)) + 16px);display:flex;flex-direction:column;align-items:flex-end;gap:10px;transition:opacity .2s,visibility .2s}
 #tools button{min-width:46px;height:46px;border-radius:23px;padding:0 11px;background:var(--bg);box-shadow:var(--shadow);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:700}
 #tools svg{width:22px;height:22px}
 @media (pointer:coarse){#tools .zoom{display:none}}
-#menu{position:fixed;inset:auto 70px auto auto;bottom:max(16px,min(calc(var(--sheet) + 26px),calc(100dvh - 410px)));transform-origin:100% 100%;margin:0;width:210px;padding:16px;border:0;border-radius:18px;background:var(--bg);color:var(--ink);box-shadow:0 6px 24px #0004;max-height:calc(100dvh - 32px)}
+#menu{position:fixed;inset:auto 70px auto auto;bottom:max(16px,min(calc(var(--sheet) + 26px - var(--lost)),calc(100dvh - 410px)));transform-origin:100% 100%;margin:0;width:210px;padding:16px;border:0;border-radius:18px;background:var(--bg);color:var(--ink);box-shadow:0 6px 24px #0004;max-height:calc(100dvh - 32px)}
 #menu fieldset{margin:0;padding:0;border:0}
 #menu fieldset+fieldset{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 #menu legend{padding:0;float:left;width:100%;margin-bottom:4px;color:var(--soft);font-size:14px}
@@ -151,7 +152,7 @@ button.chip::before{content:"";position:absolute;inset:-4px 0}   /* área de toq
 #cta{position:absolute;z-index:2;left:0;right:0;bottom:0;pointer-events:none;display:flex;gap:8px;padding:12px calc(12px + var(--open)*var(--lip)*.7) calc(12px + var(--open)*var(--lip)*.7);animation:rise .4s var(--ease)}
 #cta::before{content:"";position:absolute;z-index:-1;inset:0;background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 80%,transparent) 75%)}
 #cta .btn{pointer-events:auto;flex:1;border-radius:26px;min-height:52px;line-height:1.2}
-#toast{position:fixed;z-index:1300;left:50%;bottom:calc(100px + var(--sb));translate:-50%;width:max-content;margin:0;padding:10px 18px;animation:rise .4s var(--ease);border-radius:22px;background:var(--ink);color:var(--bg);font-weight:600;font-size:14.5px;box-shadow:var(--shadow);max-width:calc(100% - 32px)}
+#toast{position:absolute;z-index:1300;left:50%;bottom:calc(100px + var(--sb));translate:-50%;width:max-content;margin:0;padding:10px 18px;animation:rise .4s var(--ease);border-radius:22px;background:var(--ink);color:var(--bg);font-weight:600;font-size:14.5px;box-shadow:var(--shadow);max-width:calc(100% - 32px)}
 [data-sheet=bar] #toast{bottom:calc(var(--sheet) + var(--gap) + 14px)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #sum{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 16px 4px;min-height:36px}
@@ -290,7 +291,7 @@ button.chip::before{content:"";position:absolute;inset:-4px 0}   /* área de toq
 @media (min-width:800px),(orientation:landscape) and (min-width:600px){[data-sheet=full] .leaflet-control-attribution{visibility:visible}}
 
 /* gaveta dos filtros: sobe de baixo no celular; no computador, abre junto ao botão */
-#drawer{position:fixed;inset:auto 0 0;width:auto;max-width:none;margin:0;border:0;padding:0 16px calc(16px + var(--lip));display:none;flex-direction:column;max-height:calc(100dvh - var(--safe) - 56px);border-radius:30px 30px 0 0;background:var(--bg);color:var(--ink);box-shadow:var(--edge),0 -4px 30px #0004;touch-action:none;overflow:visible;transform:translateY(105%);transition:transform .38s cubic-bezier(.3,.9,.3,1),translate .45s var(--ease),overlay .38s allow-discrete,display .38s allow-discrete}
+#drawer{position:fixed;inset:auto 0 calc(0px - var(--lost));width:auto;max-width:none;margin:0;border:0;padding:0 16px calc(16px + var(--lip));display:none;flex-direction:column;max-height:calc(100dvh - var(--safe) - 56px);border-radius:30px 30px 0 0;background:var(--bg);color:var(--ink);box-shadow:var(--edge),0 -4px 30px #0004;touch-action:none;overflow:visible;transform:translateY(105%);transition:transform .38s cubic-bezier(.3,.9,.3,1),translate .45s var(--ease),overlay .38s allow-discrete,display .38s allow-discrete}
 #drawer::after{content:"";position:absolute;inset:100% 0 auto;height:60px;background:var(--bg)}   /* ao puxar para cima não aparece um vão */
 #drawer:popover-open{display:flex;transform:none}
 #drawer.held{transition:none}
@@ -413,7 +414,7 @@ button.score{padding:0;border-radius:0;cursor:pointer}
 .pill.on b{box-shadow:0 0 0 2.5px var(--bg),0 2px 8px #0006}   /* separa a nota escolhida dos grupos, que têm a mesma cor */
 
 /* foto ampliada */
-dialog{width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:hidden;background:#0c0e10;color:#fff}
+dialog{width:100%;height:calc(100% + var(--lost));max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:hidden;background:#0c0e10;color:#fff}
 dialog::backdrop{background:#0008}
 #viewer .track{position:absolute;inset:0;display:flex;gap:16px;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
 #viewer .track:active{cursor:grabbing}
